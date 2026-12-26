@@ -68,6 +68,10 @@ def import_data_tables():
                          "/Game/Bodies/DataTables", name, "/Script/AstroBodies.AstroBodyDataRow")
     import_csv_table(os.path.join(PROJECT_CONTENT, "Bodies", "DataTables", "DT_Terrain.csv"),
                      "/Game/Bodies/DataTables", "DT_Terrain", "/Script/AstroBodies.AstroTerrainRow")
+    import_csv_table(os.path.join(PROJECT_CONTENT, "Bodies", "DataTables", "DT_StarSystems.csv"),
+                     "/Game/Bodies/DataTables", "DT_StarSystems", "/Script/AstroBodies.AstroStarSystemRow")
+    import_csv_table(os.path.join(PROJECT_CONTENT, "Bodies", "DataTables", "DT_Exoplanets.csv"),
+                     "/Game/Bodies/DataTables", "DT_Exoplanets", "/Script/AstroBodies.AstroExoplanetRow")
     import_csv_table(os.path.join(PROJECT_CONTENT, "Rendering", "DataTables", "DT_Appearance.csv"),
                      "/Game/Rendering/DataTables", "DT_Appearance", "/Script/AstroRendering.AstroBodyAppearanceRow")
     import_csv_table(os.path.join(PROJECT_CONTENT, "UI", "DataTables", "DT_Facts.csv"),
@@ -98,6 +102,12 @@ TEXTURE_SET = {
     "2k_neptune.jpg": ("T_Neptune", True, False),
     "8k_stars_milky_way.jpg": ("T_MilkyWay", True, False),
 }
+# Exoplanet classes (Tools/Editor/build_exo_textures.py).
+EXO_SOURCE = os.path.join("..", "Exo")
+for _name, _srgb in (("Temperate_Day", True), ("Temperate_Ocean", False), ("Temperate_Clouds", False), ("Desert_Day", True),
+                     ("Lava_Day", True), ("Lava_Night", True), ("Ice_Day", True), ("SubNeptune_Day", True),
+                     ("ColdGiant_Day", True), ("WarmGiant_Day", True), ("HotGiant_Day", True)):
+    TEXTURE_SET[os.path.join(EXO_SOURCE, "Exo_%s.png" % _name)] = ("T_Exo_" + _name, _srgb, False)
 
 
 def import_textures():
@@ -280,6 +290,7 @@ def build_planet_surface():
         "SunDirLocal": g.world_to_local_vector(sun_ws),
         "ViewDirLocal": view,
         "SunLux": g.scalar("SunLux", 128000.0),
+        "StarColour": g.vector("StarColour", (1, 1, 1, 1)),
         "DayTex": g.texture("DayTex", WHITE),
         "NightTex": g.texture("NightTex", BLACK),
         "CloudTex": g.texture("CloudTex", BLACK),
@@ -350,6 +361,7 @@ def build_atmosphere():
         "PixLocal": g.binary(unreal.MaterialExpressionDivide, g.local_pos(), const_b=50.0),
         "SunDirLocal": g.world_to_local_vector(g.vector("SunDirectionWS", (1, 0, 0, 0))),
         "SunLux": g.scalar("SunLux", 128000.0),
+        "StarColour": g.vector("StarColour", (1, 1, 1, 1)),
         "GroundRadius": g.scalar("GroundRadius", 0.985),
         "RayleighBeta": g.vector("RayleighBeta", (37.5, 87.7, 214.0, 0)),
         "RayleighH": g.scalar("RayleighH", 0.00124),
@@ -408,6 +420,7 @@ def build_sun_surface():
         "ViewDirLocal": g.binary(unreal.MaterialExpressionSubtract, g.camera_local(), local),
         "SunTex": g.texture("SunTex", WHITE),
         "Luminance": g.scalar("Luminance", 2.0e8),
+        "StarColour": g.vector("StarColour", (1, 1, 1, 1)),
         "Time": g.scalar("Time", 0.0),
         "ColorMix": g.scalar("ColorMix", 0.15),
         "Detail": g.scalar("Detail", 1.0),
@@ -429,6 +442,7 @@ def build_corona():
         "LocalPos": g.local_pos(),
         "CoronaExtent": g.scalar("CoronaExtent", 6.0),
         "Luminance": g.scalar("Luminance", 4.0e4),
+        "StarColour": g.vector("StarColour", (1, 1, 1, 1)),
         "Time": g.node(unreal.MaterialExpressionTime),
         "PointSigma": g.scalar("PointSigma", 0.0),
         "PointLuminance": g.scalar("PointLuminance", 0.0),
@@ -466,12 +480,65 @@ def build_star_field():
         "StarNits": g.scalar("StarNits", 1.0),
         "BandStrength": g.scalar("BandStrength", 0.0),
         "StarGain": g.scalar("StarGain", 1.0),
+        "Beta": g.vector("Beta", (0, 0, 0, 0)),
     }
     c = g.custom("StarField.hlsl", list(inputs.keys()), unreal.CustomMaterialOutputType.CMOT_FLOAT3)
     g.wire(c, inputs)
     MEL.connect_material_property(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     finish(m)
     return m
+
+
+def build_stars():
+    """Catalogue stars (AAstroStarSkyActor): placed, aberrated and coloured per vertex."""
+    m = fresh_material("M_Stars")
+    m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE)
+    m.set_editor_property("two_sided", True)
+    m.set_editor_property("use_translucency_vertex_fog", False)
+    # After temporal AA: it treats moving 2 px points as noise and erases them.
+    m.set_editor_property("translucency_pass", unreal.MaterialTranslucencyPass.MTP_AFTER_MOTION_BLUR)
+    g = Graph(m)
+    corner = g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=0)
+    shared = {
+        "StarPc": g.local_pos(),
+        "CamRelPos": g.node(unreal.MaterialExpressionWorldPosition,
+                            world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE_NO_OFFSETS),
+        "Corner": corner,
+        "Props": g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=1),
+        "ObserverPc": g.vector("ObserverPc", (0, 0, 0, 0)),
+        "EclX": g.vector("EclX", (1, 0, 0, 0)),
+        "EclY": g.vector("EclY", (0, 1, 0, 0)),
+        "EclZ": g.vector("EclZ", (0, 0, 1, 0)),
+        "Beta": g.vector("Beta", (0, 0, 0, 0)),
+        "LimitMag": g.scalar("LimitMag", 6.5),
+        "PixelAngle": g.scalar("PixelAngle", 0.0009),
+        "HidePc": g.vector("HidePc", (0, 0, 0, 0)),
+        "HideRadius": g.scalar("HideRadius", 0.0),
+    }
+    outputs = []
+    for mode in (0.0, 1.0):
+        inputs = dict(shared, Mode=g.node(unreal.MaterialExpressionConstant, r=mode))
+        c = g.custom("StarPoint.hlsl", list(inputs.keys()), unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+        g.wire(c, inputs)
+        outputs.append(c)
+    MEL.connect_material_property(outputs[0], "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    # Brightness, temperature and size are per star: evaluate in the vertex shader and interpolate.
+    star = g.node(unreal.MaterialExpressionVertexInterpolator, x=-300)
+    MEL.connect_material_expressions(outputs[1], "", star, "")
+    inputs = {
+        "Corner": corner,
+        "Star": star,
+        "ScreenUV": g.mask(g.node(unreal.MaterialExpressionScreenPosition), True, True, False, False),
+        "Depth": g.node(unreal.MaterialExpressionSceneDepth),
+        "White": g.scalar("White", 1.0),
+        "Saturation": g.scalar("Saturation", 1.6),
+    }
+    c = g.custom("StarGlow.hlsl", list(inputs.keys()), unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    g.wire(c, inputs)
+    MEL.connect_material_property(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(m)
+    log("Built star material")
 
 
 def build_warp_materials():
@@ -647,6 +714,15 @@ def build_instances(surface, sun, rings, star_field):
     instance("MI_Saturn", surface, {"Terminator": 0.03}, {"Tint": (1, 1, 1, 1)}, {"DayTex": "T_Saturn", "RingTex": "T_SaturnRings"})
     instance("MI_Uranus", surface, {"Terminator": 0.03}, {"Tint": (1, 1, 1, 1)}, {"DayTex": "T_Uranus"})
     instance("MI_Neptune", surface, {"Terminator": 0.03}, {"Tint": (1, 1, 1, 1)}, {"DayTex": "T_Neptune"})
+    # Exoplanets by class (artist's impressions; see build_exo_textures.py).
+    instance("MI_ExoTemperate", surface, {"CloudAmount": 0.9, "SpecAmount": 1.0, "Terminator": 0.05}, {"Tint": (1, 1, 1, 1)},
+             {"DayTex": "T_Exo_Temperate_Day", "SpecTex": "T_Exo_Temperate_Ocean", "CloudTex": "T_Exo_Temperate_Clouds"})
+    instance("MI_ExoDesert", surface, {"LunarMix": 0.4, "Terminator": 0.02}, {"Tint": (1, 1, 1, 1)}, {"DayTex": "T_Exo_Desert_Day"})
+    instance("MI_ExoLava", surface, {"NightNits": 30000.0}, {"Tint": (1, 1, 1, 1)},
+             {"DayTex": "T_Exo_Lava_Day", "NightTex": "T_Exo_Lava_Night"})
+    instance("MI_ExoIce", surface, {"LunarMix": 0.5, "Terminator": 0.02}, {"Tint": (1, 1, 1, 1)}, {"DayTex": "T_Exo_Ice_Day"})
+    for name in ("SubNeptune", "ColdGiant", "WarmGiant", "HotGiant"):
+        instance("MI_Exo" + name, surface, {"Terminator": 0.04}, {"Tint": (1, 1, 1, 1)}, {"DayTex": "T_Exo_%s_Day" % name})
     # Moons with no map in the texture set: fractal noise over their albedo color.
     for name, rgb, noise in (("Phobos", (0.075, 0.068, 0.062), 0.7), ("Deimos", (0.08, 0.074, 0.068), 0.6),
                              ("Io", (0.85, 0.72, 0.32), 0.8), ("Europa", (0.8, 0.76, 0.7), 0.5),
@@ -702,21 +778,35 @@ def build_level():
     log("Built " + level_path)
 
 
-import_data_tables()
-import_textures()
-build_sphere_mesh()
-surface = build_planet_surface()
-atmosphere = build_atmosphere()
-terrain_surface = build_terrain_surface()
-rings = build_rings()
-sun = build_sun_surface()
-corona = build_corona()
-star_field = build_star_field()
-build_warp_materials()
-build_galaxy_materials()
-build_mission_materials()
-build_instances(surface, sun, rings, star_field)
-build_level()
-# Launch vehicles (meshes from build_vehicles.py + their data tables).
-exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "import_vehicles.py"), encoding="utf-8").read())
+# ASTRO_SETUP=tables,textures,materials,level,vehicles runs only those parts (default: all).
+_ONLY = {p.strip() for p in os.environ.get("ASTRO_SETUP", "").split(",") if p.strip()}
+
+
+def wanted(part):
+    return not _ONLY or part in _ONLY
+
+
+if wanted("tables"):
+    import_data_tables()
+if wanted("textures"):
+    import_textures()
+if wanted("materials"):
+    build_sphere_mesh()
+    surface = build_planet_surface()
+    atmosphere = build_atmosphere()
+    terrain_surface = build_terrain_surface()
+    rings = build_rings()
+    sun = build_sun_surface()
+    corona = build_corona()
+    star_field = build_star_field()
+    build_stars()
+    build_warp_materials()
+    build_galaxy_materials()
+    build_mission_materials()
+    build_instances(surface, sun, rings, star_field)
+if wanted("level"):
+    build_level()
+if wanted("vehicles"):
+    # Launch vehicles (meshes from build_vehicles.py + their data tables).
+    exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "import_vehicles.py"), encoding="utf-8").read())
 log("Done")

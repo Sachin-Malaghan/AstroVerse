@@ -51,6 +51,14 @@ void USunCoronaComponent::SetCoronaLuminance(double Luminance)
     }
 }
 
+void USunCoronaComponent::SetStarColour(const FLinearColor& Colour)
+{
+    if (CoronaMID)
+    {
+        CoronaMID->SetVectorParameterValue(TEXT("StarColour"), Colour);
+    }
+}
+
 void USunCoronaComponent::SetHaloLuminance(double Luminance, double Warmth)
 {
     if (CoronaMID)

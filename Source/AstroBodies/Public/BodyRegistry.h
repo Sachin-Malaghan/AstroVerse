@@ -42,6 +42,11 @@ struct ASTROBODIES_API FBodyDefinition
 
     FString Notes;
 
+    // Rows of DT_Appearance / DT_Terrain to use when the body has none of its own (exoplanets).
+    FName AppearanceClass;
+    // Stars: effective temperature (colour of the light).
+    double TemperatureK = 5772.0;
+
     // Surface model; null until terrain data is loaded (LoadTerrain).
     TSharedPtr<FBodyTerrain> Terrain;
 
@@ -69,6 +74,8 @@ public:
     const TArray<FBodyDefinition>& GetAll() const { return Bodies; }
     int32 FindIndex(FName BodyID) const;
     int32 GetStarIndex() const { return StarIndex; }
+    void SetAppearanceClass(FName BodyID, FName Class);
+    void SetStarTemperature(double Kelvin);
 
     // Parent-relative state from the mean elements (Kepler), in the ecliptic frame.
     FOrbitalState ComputeRelativeStateAt(int32 Index, double SimSeconds) const;

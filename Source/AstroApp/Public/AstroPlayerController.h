@@ -27,6 +27,8 @@ public:
     FName GetSelectedBody() const { return SelectedBody; }
 
     UFUNCTION(BlueprintCallable, Category = "Astro|Selection")
+    // The catalogue star under a screen position, as a system ID (FAstroStarSystems); None if none is visible there.
+    FName FindStarAtScreen(FVector2D ScreenPosition, float MaxPixels = 14.0f) const;
     void SelectBody(FName BodyID);
 
     // Guided tour (F2): Sun -> planets -> the whole system -> the Milky Way.

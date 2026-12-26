@@ -14,6 +14,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Math/AstroConstants.h"
 #include "SunCoronaComponent.h"
+#include "AstroStarSkyActor.h"
 
 namespace
 {
@@ -27,6 +28,17 @@ namespace
     {
         return FLinearColor(V.X, V.Y, V.Z, 0.0f);
     }
+}
+
+FLinearColor UBodyShadingComponent::StarlightColour(double TemperatureK)
+{
+    // Relative to the Sun, so sunlight stays white.
+    const FLinearColor T = FLinearColor::MakeFromColorTemperature(static_cast<float>(FMath::Clamp(TemperatureK, 1500.0, 15000.0)));
+    const FLinearColor Sun = FLinearColor::MakeFromColorTemperature(5772.0f);
+    FLinearColor C(T.R / Sun.R, T.G / Sun.G, T.B / FMath::Max(Sun.B, 1e-3f), 1.0f);
+    C = FMath::Lerp(FLinearColor::White, C, 0.5f);
+    C.A = 1.0f;
+    return C * (1.0f / FMath::Max(C.GetLuminance(), 1e-3f));
 }
 
 UBodyShadingComponent::UBodyShadingComponent()
@@ -172,8 +184,13 @@ void UBodyShadingComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
     const double Efficacy = GetDefault<UAstroRenderingSettings>()->LuminousEfficacy;
     const float Time = static_cast<float>(FMath::Fmod(State.GetSimSeconds(), 1.0e6));
 
+    const FLinearColor StarColour = StarlightColour(Star.TemperatureK);
     if (Definition->BodyType == EAstroBodyType::Star)
     {
+        // From light-months away the star is one of the catalogue's (AAstroStarSkyActor).
+        const bool bInSky = AAstroStarSkyActor::IsLocalStarInSky(this);
+        Body->BodyMesh->SetVisibility(!bInSky, true);
+        if (SurfaceMID) { SurfaceMID->SetVectorParameterValue(TEXT("StarColour"), StarColour); }
         // Photosphere luminance: radiant exitance L / (4 pi R^2), to lux, / pi for cd/m^2.
         const double R = Definition->GetMeanRadiusMeters();
         const double Luminance = Definition->LuminosityWatts / (4.0 * AstroConstants::Pi * R * R) * Efficacy / AstroConstants::Pi;
@@ -201,6 +218,7 @@ void UBodyShadingComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
         }
         if (Corona)
         {
+            Corona->SetStarColour(StarColour);
             Corona->SetCoronaLuminance(DiskShown * Settings->CoronaLuminanceFraction * (bUseCinematic ? 40.0 : 1.0));
             Corona->SetHaloLuminance(bUseCinematic ? (bStylized ? Settings->CinematicSunHalo : Settings->NaturalSunHalo) * White : 0.0, bStylized ? 1.0 : 0.0);
             // Far away the Sun is a point: its true flux keeps it the brightest thing in the sky.
@@ -219,6 +237,7 @@ void UBodyShadingComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
     {
         SurfaceMID->SetVectorParameterValue(TEXT("SunDirectionWS"), SunDir);
         SurfaceMID->SetScalarParameterValue(TEXT("SunLux"), SunLux);
+        SurfaceMID->SetVectorParameterValue(TEXT("StarColour"), StarColour);
         if (bHasAppearance && Appearance.CloudDriftDegPerDay != 0.0)
         {
             const double Days = State.GetSimSeconds() / AstroConstants::SecondsPerDay;
@@ -228,6 +247,7 @@ void UBodyShadingComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
     if (AtmosphereMID)
     {
         AtmosphereMID->SetVectorParameterValue(TEXT("SunDirectionWS"), SunDir);
+        AtmosphereMID->SetVectorParameterValue(TEXT("StarColour"), StarColour);
         AtmosphereMID->SetScalarParameterValue(TEXT("SunLux"), SunLux);
         bool bInside = false;
         if (const APlayerController* PC = GetWorld()->GetFirstPlayerController(); PC && PC->PlayerCameraManager)

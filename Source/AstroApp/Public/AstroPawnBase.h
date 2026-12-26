@@ -79,6 +79,8 @@ public:
     // Turn smoothly to look at a body (U = the Sun). Leaves orbit; walking keeps you upright.
     // Any mouse look cancels the turn.
     void FaceBody(FName BodyID);
+    // Turn to a direction in the sky (sim axes), e.g. a star.
+    void FaceDirection(const FAstroVector3d& Direction);
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Astro|Pawn")
     FName HomeBody = TEXT("Earth");
@@ -185,6 +187,7 @@ protected:
 
     // FaceBody state.
     int32 FaceTarget = INDEX_NONE;
+    TOptional<FAstroVector3d> FaceSky;
     double FaceSeconds = 0.0;
     bool ApplyFaceTarget(UAstroSimulationSubsystem* Sim, float DeltaSeconds);
 };

@@ -46,6 +46,8 @@ public:
 
 private:
     bool TryDecorate();
+    void DecorateBodies();
+    const FAstroBodyAppearanceRow* FindAppearance(const struct FBodyDefinition& Body);
     void LoadAppearance();
 
     TMap<FName, FAstroBodyAppearanceRow> Appearance;

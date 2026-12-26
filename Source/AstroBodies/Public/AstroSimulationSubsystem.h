@@ -4,6 +4,7 @@
 #include "BodyRegistry.h"
 #include "SolarSystemSimulation.h"
 #include "AstroRenderFrame.h"
+#include "AstroStarSystems.h"
 #include "AstroSimulationSubsystem.generated.h"
 // Owns the body registry and FSolarSystemSimulation for one world, advances
 // them off AstroTime::UTimeController, spawns the body actors, and holds the
@@ -15,6 +16,8 @@ class UTimeController;
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnAstroSimulationAdvanced, double /*SimSeconds*/);
 // A dev / scripted command put the viewer somewhere explicitly (camera modes should yield).
 DECLARE_MULTICAST_DELEGATE(FOnAstroViewerPlaced);
+// The simulated star system is about to change (drop anything holding body indices) / has changed.
+DECLARE_MULTICAST_DELEGATE(FOnAstroSystemChange);
 
 UCLASS()
 class ASTROBODIES_API UAstroSimulationSubsystem : public UWorldSubsystem
@@ -35,6 +38,19 @@ public:
     const FString& GetLoadError() const { return LoadError; }
 
     int32 FindBodyIndex(FName BodyID) const { return Registry.FindIndex(BodyID); }
+
+    // --- Star systems (see AstroStarSystems.h). One system is simulated at a time; sim space is
+    // centred on it, with J2000 ecliptic axes everywhere.
+    bool LoadStarSystem(FName SystemID);
+    const FAstroStarSystemInfo& GetSystem() const { return System; }
+    bool IsHomeSystem() const { return System.SystemID == FAstroStarSystems::Home(); }
+    FOnAstroSystemChange OnSystemChanging;
+    FOnAstroSystemChange OnSystemChanged;
+    // The viewer among the stars: heliocentric parsecs, and velocity as v / c (sim axes; zero except
+    // in relativistic flight). The sky is drawn from here.
+    FAstroVector3d GetObserverPc() const;
+    void SetObserverBeta(const FAstroVector3d& Beta) { ObserverBeta = Beta; }
+    const FAstroVector3d& GetObserverBeta() const { return ObserverBeta; }
     AAstroBody* GetBodyActor(int32 BodyIndex) const;
 
     // --- Floating origin. The render origin is where engine (0,0,0) sits in sim space.
@@ -93,10 +109,14 @@ public:
 private:
     void HandleSimTimeAdvanced(double SimSeconds, double SimDelta);
     void UpdateStepSize();
+    double PlanetStepCap() const;
     void SpawnBodyActors();
     void UpdateRenderFrame();
 
     FBodyRegistry Registry;
+    FBodyRegistry HomeRegistry; // the solar system, kept (with its terrain data) while away
+    FAstroStarSystemInfo System;
+    FAstroVector3d ObserverBeta;
     FSolarSystemSimulation Simulation;
     FString LoadError;
     bool bReady = false;

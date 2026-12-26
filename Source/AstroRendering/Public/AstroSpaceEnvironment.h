@@ -50,6 +50,10 @@ public:
 
     // The body SkyAtmosphere is currently rendering, or INDEX_NONE.
     int32 GetSkyBodyIndex() const { return SkyBodyIndex; }
+    // 0 = dark sky (or space), 1 = the star high in a daytime sky.
+    double GetDaylight() const { return Daylight; }
+    // Forget the body the sky was set up for (the star system is changing).
+    void ResetSkyBody();
 
     // Current metered exposure (EV100), after smoothing and compensation.
     UFUNCTION(BlueprintPure, Category = "Astro|Environment")
@@ -74,5 +78,6 @@ private:
 
     double CurrentEV100 = 15.0;
     double SunLuxAtCamera = 0.0;
+    double Daylight = 0.0;
     bool bExposureInitialized = false;
 };

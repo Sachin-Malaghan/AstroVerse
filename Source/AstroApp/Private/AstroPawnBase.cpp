@@ -12,6 +12,7 @@
 #include "BodyTerrain.h"
 #include "AstroTourSubsystem.h"
 #include "AstroMissionSubsystem.h"
+#include "AstroInterstellarSubsystem.h"
 #include "Camera/CameraComponent.h"
 #include "HAL/IConsoleManager.h"
 
@@ -45,13 +46,25 @@ void AAstroPawnBase::BeginPlay()
         Travel->OnTravelStarted.AddDynamic(this, &AAstroPawnBase::HandleTravelStarted);
         Travel->OnTravelArrived.AddDynamic(this, &AAstroPawnBase::HandleTravelArrived);
     }
+    if (UAstroInterstellarSubsystem* Flight = UAstroInterstellarSubsystem::Get(this))
+    {
+        Flight->OnArrived.AddWeakLambda(this, [this](FName Body) { FocusOn(Body, 0.0, false); });
+    }
     if (UAstroTourSubsystem* Tour = UAstroTourSubsystem::Get(this))
     {
         Tour->OnCameraRequest.AddUObject(this, &AAstroPawnBase::HandleTourCamera);
     }
     if (UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this))
     {
-        Sim->OnViewerPlaced.AddWeakLambda(this, [this]() { bOrbiting = false; FaceTarget = INDEX_NONE; });
+        Sim->OnViewerPlaced.AddWeakLambda(this, [this]() { bOrbiting = false; FaceTarget = INDEX_NONE; FaceSky.Reset(); });
+        // Body indices mean something else in another star system.
+        Sim->OnSystemChanging.AddWeakLambda(this, [this]()
+        {
+            bOrbiting = false;
+            FaceTarget = OrbitBody = ReferenceBody = INDEX_NONE;
+            Locomotion = EAstroLocomotion::Flying;
+            Velocity = FVector::ZeroVector;
+        });
     }
 }
 
@@ -185,6 +198,7 @@ void AAstroPawnBase::FaceBody(FName BodyID)
 {
     const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
     FaceTarget = Sim && Sim->IsReady() ? Sim->FindBodyIndex(BodyID) : INDEX_NONE;
+    FaceSky.Reset();
     FaceSeconds = 0.0;
     if (FaceTarget != INDEX_NONE)
     {
@@ -192,9 +206,17 @@ void AAstroPawnBase::FaceBody(FName BodyID)
     }
 }
 
+void AAstroPawnBase::FaceDirection(const FAstroVector3d& Direction)
+{
+    FaceTarget = INDEX_NONE;
+    FaceSky = Direction;
+    FaceSeconds = 0.0;
+    bOrbiting = false;
+}
+
 bool AAstroPawnBase::ApplyFaceTarget(UAstroSimulationSubsystem* Sim, float DeltaSeconds)
 {
-    if (FaceTarget == INDEX_NONE)
+    if (FaceTarget == INDEX_NONE && !FaceSky.IsSet())
     {
         return false;
     }
@@ -202,9 +224,11 @@ bool AAstroPawnBase::ApplyFaceTarget(UAstroSimulationSubsystem* Sim, float Delta
     if (!Input.LookAccum.IsNearlyZero() || FaceSeconds > 3.0)
     {
         FaceTarget = INDEX_NONE; // the user took over, or we're there
+        FaceSky.Reset();
         return false;
     }
-    const FVector Dir = Sim->SimToEngineDirection((Sim->GetSimulation().GetBodyState(FaceTarget).Position - Sim->EngineToSimPosition(GetActorLocation())).Normalized()).GetSafeNormal();
+    const FVector Dir = Sim->SimToEngineDirection(FaceSky.IsSet() ? FaceSky.GetValue()
+        : (Sim->GetSimulation().GetBodyState(FaceTarget).Position - Sim->EngineToSimPosition(GetActorLocation())).Normalized()).GetSafeNormal();
     const double Ease = 1.0 - FMath::Exp(-4.0 * DeltaSeconds);
     if (Locomotion == EAstroLocomotion::Walking)
     {
@@ -249,6 +273,16 @@ void AAstroPawnBase::GoHome()
     if (UAstroTravelSubsystem* Travel = UAstroTravelSubsystem::Get(this); Travel && Travel->IsTravelling())
     {
         Travel->FinishNow();
+    }
+    if (UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this); Sim && Sim->IsReady())
+    {
+        // Home from another star is a reset, not a voyage: the ship and its flight end here.
+        UAstroInterstellarSubsystem* Flight = UAstroInterstellarSubsystem::Get(this);
+        if (UAstroMissionSubsystem* Mission = UAstroMissionSubsystem::Get(this); Mission && ((Flight && Flight->IsFlying()) || !Sim->IsHomeSystem()))
+        {
+            Mission->Abort();
+        }
+        Sim->LoadStarSystem(FAstroStarSystems::Home());
     }
     bPendingHome = false;
     SpeedMultiplier = 1.0;
@@ -427,6 +461,18 @@ void AAstroPawnBase::Tick(float DeltaSeconds)
         {
             Mission->SetPilotInput(Input.MoveAxis, MissionLook, Input.bBoost);
         }
+        Velocity = FVector::ZeroVector;
+        bOrbiting = false;
+        Locomotion = EAstroLocomotion::Flying;
+        return;
+    }
+
+    // Between the stars: look around freely, telescope included.
+    if (UAstroInterstellarSubsystem* Flight = UAstroInterstellarSubsystem::Get(this); Flight && Flight->IsFlying())
+    {
+        Flight->AddLook(Input.ConsumeLook());
+        Flight->SetThrottle(static_cast<float>(Input.MoveAxis.X));
+        ApplyTelescope(DeltaSeconds);
         Velocity = FVector::ZeroVector;
         bOrbiting = false;
         Locomotion = EAstroLocomotion::Flying;

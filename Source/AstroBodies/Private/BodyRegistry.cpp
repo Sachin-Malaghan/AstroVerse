@@ -251,11 +251,32 @@ void FBodyRegistry::LoadTerrain(const UDataTable* TerrainTable, const FString& C
     }
     for (FBodyDefinition& Body : Bodies)
     {
-        if (const FAstroTerrainRow* Row = TerrainTable->FindRow<FAstroTerrainRow>(Body.BodyID, TEXT("FBodyRegistry::LoadTerrain"), false))
+        const FAstroTerrainRow* Row = TerrainTable->FindRow<FAstroTerrainRow>(Body.BodyID, TEXT("FBodyRegistry::LoadTerrain"), false);
+        if (!Row && !Body.AppearanceClass.IsNone())
+        {
+            Row = TerrainTable->FindRow<FAstroTerrainRow>(Body.AppearanceClass, TEXT("FBodyRegistry::LoadTerrain"), false);
+        }
+        if (Row)
         {
             Body.Terrain = MakeShared<FBodyTerrain>();
             Body.Terrain->Initialize(*Row, Body.BodyID, Body.EquatorialRadiusMeters, Body.PolarRadiusMeters, ContentDir);
         }
+    }
+}
+
+void FBodyRegistry::SetAppearanceClass(FName BodyID, FName Class)
+{
+    if (const int32 Index = FindIndex(BodyID); Index != INDEX_NONE)
+    {
+        Bodies[Index].AppearanceClass = Class;
+    }
+}
+
+void FBodyRegistry::SetStarTemperature(double Kelvin)
+{
+    if (StarIndex != INDEX_NONE)
+    {
+        Bodies[StarIndex].TemperatureK = Kelvin;
     }
 }
 

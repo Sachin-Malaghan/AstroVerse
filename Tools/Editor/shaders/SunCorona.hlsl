@@ -10,6 +10,7 @@
 //   PointSigma    float   point-source glow width (solar radii), 0 = off
 //   PointLuminance float  its peak (cd/m^2)
 //   HaloLuminance float   halo just outside the limb (0 = physical corona only)
+//   StarColour    float3  tint for other stars (white = the Sun)
 //   HaloWarmth    float   0 = white (natural: the Sun seen from space), 1 = golden (stylized)
 //
 // Point source (CLAUDE.md "Performance" / far views): once the photosphere shrinks below a
@@ -26,7 +27,7 @@ if (PointSigma > 0.0)
 }
 if (r < 0.98)
 {
-    return glow; // the disk itself is drawn by the photosphere
+    return glow * StarColour; // the disk itself is drawn by the photosphere
 }
 float angle = atan2(p.y, p.x);
 
@@ -38,4 +39,4 @@ float edge = saturate((CoronaExtent - r) / (CoronaExtent * 0.25)); // fade out b
 float3 tint = float3(1.0, 0.93, 0.85);
 // Cinematic halo: a warm glow hugging the limb and a softer outer aura (Solar System Scope look).
 float3 halo = lerp(float3(1.0, 0.97, 0.92), float3(1.0, 0.78, 0.4), HaloWarmth) * HaloLuminance * (exp(-(r - 1.0) * 4.5) * 0.8 + exp(-(r - 1.0) * 0.9) * 0.4) * edge;
-return glow + halo + tint * Luminance * falloff * lerp(1.0, streak, saturate((r - 1.0) * 2.0)) * edge;
+return StarColour * (glow + halo + tint * Luminance * falloff * lerp(1.0, streak, saturate((r - 1.0) * 2.0)) * edge);

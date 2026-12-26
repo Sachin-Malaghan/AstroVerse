@@ -30,6 +30,15 @@ void UAstroActivationSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 {
     Super::OnWorldBeginPlay(InWorld);
     Simulation = UAstroSimulationSubsystem::Get(&InWorld);
+    if (Simulation.IsValid())
+    {
+        Simulation->OnSystemChanged.AddWeakLambda(this, [this]()
+        {
+            Manager = FActivationManager();
+            bInitialized = false;
+            TryInitialize();
+        });
+    }
     // World subsystems begin play in no fixed order; the registry may not be loaded yet.
     TryInitialize();
 }

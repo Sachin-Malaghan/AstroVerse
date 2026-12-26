@@ -24,3 +24,5 @@ Thumbs.db
 Content/Bodies/Terrain/DEM/
 # Raw NASA model downloads (Tools/Data/fetch_models.py); the processed vehicles are committed.
 SourceArt/Models/NASA/
+# Raw star catalogues (Tools/Data/fetch_catalogs.py); the runtime files in Content/Sky are committed.
+SourceArt/Catalogs/

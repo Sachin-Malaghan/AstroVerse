@@ -47,6 +47,7 @@ struct FAstroMissionStatus
     FName Vehicle;
     FString VehicleName;
     FName Destination;   // None until chosen in orbit
+    bool bIdle = false;  // parked at the last destination: free to look around or choose the next
 };
 
 UCLASS()
@@ -73,7 +74,10 @@ public:
     // Hand the docking to the autopilot (N).
     void RequestAutoDock() { bAutoDock = true; }
     // The destination is decided in Earth orbit, aboard the ship (Launch may pass None).
+    // Body: one of the current system's, or another star's system ID (FAstroStarSystems).
     bool ChooseDestination(FName Body);
+    // Sets out in Odyssey from wherever the viewer is, with no launch first.
+    bool VoyageTo(FName Destination);
     // Scripted tests: a held control input that overrides the pawn's (zero = off).
     void SetDebugPilotInput(const FVector& Move) { DebugMove = Move; }
     FVector DebugMove = FVector::ZeroVector;
@@ -101,6 +105,13 @@ private:
     double ExposureWhite(const UAstroSimulationSubsystem* Sim) const;
     void SetEvent(const FString& Text);
     void BeginDeparture();
+    void SpawnShip();
+    void UpdateShipInterstellar();
+    void HandleStarArrived(FName BodyID);
+    // Soft light so the ship reads between the stars, where nothing lights it.
+    bool EnsureFillLight();
+    void SetFillLight(const FVector& Direction, double Lux, const FLinearColor& Colour);
+    int32 StarEvent = 0;
     static double AstroRingShipDockOffset();
     void UpdateShipRidingAlong();
     UFUNCTION() void HandleArrived(FName BodyID);

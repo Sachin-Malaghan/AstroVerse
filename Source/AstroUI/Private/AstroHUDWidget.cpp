@@ -6,6 +6,8 @@
 #include "AstroUIFormat.h"
 #include "AstroSiteSubsystem.h"
 #include "AstroMissionSubsystem.h"
+#include "AstroInterstellarSubsystem.h"
+#include "AstroStarSkyActor.h"
 #include "AstroVehicleData.h"
 #include "Physics/KeplerOrbit.h"
 #include "Rendering/DrawElements.h"
@@ -203,6 +205,8 @@ void UAstroHUDWidget::Build()
     AddToggle(OptionRow, TEXT("Orbits"), TEXT("astro.UI.Orbits"));
     AddToggle(OptionRow, TEXT("Labels"), TEXT("astro.UI.Labels"));
     AddToggle(OptionRow, TEXT("Belts"), TEXT("astro.UI.Belts"));
+    AddToggle(OptionRow, TEXT("Star names"), TEXT("astro.UI.StarNames"));
+    AddToggle(OptionRow, TEXT("Constellations"), TEXT("astro.UI.Constellations"));
     AddToggle(OptionRow, TEXT("Milky Way"), TEXT("astro.Sky.MilkyWay"));
     AddToggle(OptionRow, TEXT("Sky guide"), TEXT("astro.Sky.MilkyWayGuide"));
     Place(Root, Options, FAnchors(0.0f, 1.0f), FVector2D(0.0f, 1.0f), FVector2D(12, -30));
@@ -229,6 +233,13 @@ void UAstroHUDWidget::Build()
         UTextBlock* Info = MakeText(12, Dim);
         MissionInfoText = Info;
         Box->AddChildToVerticalBox(Info)->SetPadding(FMargin(0, 0, 0, 8));
+
+        UTextBlock* ScopeLabel = nullptr;
+        UButton* Scope = MakeButton(TEXT(""), ScopeLabel);
+        MissionScopeText = ScopeLabel;
+        MissionScopeButton = Scope;
+        Scope->OnClicked.AddDynamic(this, &UAstroHUDWidget::OnMissionScopeClicked);
+        Box->AddChildToVerticalBox(Scope)->SetPadding(FMargin(0, 0, 0, 6));
 
         UHorizontalBox* DestRow = WidgetTree->ConstructWidget<UHorizontalBox>();
         UTextBlock* ArrowLabel = nullptr;
@@ -306,7 +317,7 @@ void UAstroHUDWidget::Build()
     HelpText->SetText(FText::FromString(TEXT(
         "WASD / Space / C  fly     Drag  look     Q E  roll     Wheel  zoom (Shift: faster)     + -  flight speed     Z X  telescope\n"
         "F  orbit the selection (mouse circles, wheel or W / S zoom; F again: free flight)     Home  back to Earth if lost\n"
-        "Click  select, double-click  orbit it, K  lock     T  travel     G  land / take off     M  galaxy     V  Milky Way guide     U  face the Sun\n"
+        "Click  select a body or any star, double-click  orbit it, K  lock     T  travel (stars too)     G  land / take off     M  galaxy     V  Milky Way guide     U  face the Sun\n"
         "[ ]  time slower / faster     P  pause     R  rewind     L  live (real UTC)     F2  guided tour, N  next\n"
         "H  hide HUD     Esc  menu (sun at a site, settings)")));
     Place(Root, HelpText, FAnchors(0.0f, 1.0f), FVector2D(0.0f, 1.0f), FVector2D(20, -40));
@@ -384,6 +395,16 @@ void UAstroHUDWidget::ShowToast(const FString& Message, float Seconds)
 void UAstroHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
     Super::NativeTick(MyGeometry, InDeltaTime);
+    if (const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this); Sim && Sim->IsReady() && Sim->GetSystem().SystemID != BuiltForSystem)
+    {
+        // Another star system: every cached body index is stale.
+        BuiltForSystem = Sim->GetSystem().SystemID;
+        OrbitPaths.Reset();
+        OrbitRefreshTimer = 0.0;
+        bBodyListBuilt = false;
+        MissionStar = NAME_None;
+        StarCardFor = NAME_None;
+    }
     UpdateTimeBar();
     if (!bCompact)
     {
@@ -394,6 +415,7 @@ void UAstroHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
     UpdateSite();
     UpdateSkyGuide();
     UpdateOrbits(InDeltaTime);
+    UpdateStars(); // after the orbits: adds to the same screen lines
     UpdateBodyList();
     UpdateSunPointer();
     UpdateMission();
@@ -533,7 +555,8 @@ void UAstroHUDWidget::UpdateOrbits(float DeltaTime)
     APlayerController* PC = GetOwningPlayer();
     const UAstroScaleDomainSubsystem* Domains = UAstroScaleDomainSubsystem::Get(this);
     if (bCompact || !CVarAstroUIOrbits.GetValueOnGameThread() || !Sim || !Sim->IsReady() || !PC || !PC->PlayerCameraManager
-        || (Domains && Domains->GetDomain() == EAstroScaleDomain::Galaxy))
+        || (Domains && Domains->GetDomain() == EAstroScaleDomain::Galaxy) || AAstroStarSkyActor::IsLocalStarInSky(this)
+        || AAstroStarSkyActor::GetLimitMagnitude(this) < -2.0)
     {
         return;
     }
@@ -629,15 +652,21 @@ int32 UAstroHUDWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Allo
 void UAstroHUDWidget::UpdateMission()
 {
     const UAstroMissionSubsystem* Mission = UAstroMissionSubsystem::Get(this);
-    if (!Mission || !Mission->GetStatus().bActive || bCompact)
+    const bool bIdle = Mission && Mission->GetStatus().bActive && Mission->GetStatus().bIdle;
+    if (!Mission || !Mission->GetStatus().bActive || bIdle || bCompact)
     {
+        const TCHAR* Label = bIdle ? TEXT("  ODYSSEY  -  choose the next destination  ") : TEXT("  MISSION  -  launch a rocket  ");
+        MissionButtonLabel->SetText(FText::FromString(Label));
+        if (bMissionChoosing != bIdle)
+        {
+            SetMissionPanelMode(bIdle);
+            RefreshMissionPanel(0);
+        }
         if (bMissionCaption)
         {
             HideCaption();
             DockCaption(false);
             bMissionCaption = false;
-            MissionButtonLabel->SetText(FText::FromString(TEXT("  MISSION  -  launch a rocket  ")));
-            SetMissionPanelMode(false);
         }
         return;
     }
@@ -661,6 +690,10 @@ void UAstroHUDWidget::UpdateMission()
     else
     {
         Body = S.PhaseText;
+    }
+    if (const FString Flight = InterstellarText(); !Flight.IsEmpty())
+    {
+        Body += TEXT("\n\n") + Flight;
     }
     if (!S.PilotText.IsEmpty())
     {
@@ -707,7 +740,8 @@ void UAstroHUDWidget::UpdateSunPointer()
     const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
     const UAstroScaleDomainSubsystem* Domains = UAstroScaleDomainSubsystem::Get(this);
     APlayerController* PC = GetOwningPlayer();
-    if (bCompact || !Sim || !Sim->IsReady() || !PC || !PC->PlayerCameraManager || (Domains && Domains->GetDomain() == EAstroScaleDomain::Galaxy))
+    if (bCompact || !Sim || !Sim->IsReady() || !PC || !PC->PlayerCameraManager || (Domains && Domains->GetDomain() == EAstroScaleDomain::Galaxy)
+        || AAstroStarSkyActor::IsLocalStarInSky(this) || (UAstroInterstellarSubsystem::Get(this) && UAstroInterstellarSubsystem::Get(this)->IsFlying()))
     {
         SunPointer->SetVisibility(ESlateVisibility::Collapsed);
         return;
@@ -742,7 +776,7 @@ void UAstroHUDWidget::UpdateSunPointer()
         ? FString::Printf(TEXT("%d min %02d s"), FMath::FloorToInt(LightSeconds / 60.0), FMath::FloorToInt(FMath::Fmod(LightSeconds, 60.0)))
         : FString::Printf(TEXT("%d h %02d min"), FMath::FloorToInt(LightSeconds / 3600.0), FMath::FloorToInt(FMath::Fmod(LightSeconds, 3600.0) / 60.0));
     const TCHAR* Arrow = FMath::Abs(Towards.X) > FMath::Abs(Towards.Y) ? (Towards.X > 0 ? TEXT(">>") : TEXT("<<")) : (Towards.Y > 0 ? TEXT("vv") : TEXT("^^"));
-    SunPointer->SetText(FText::FromString(FString::Printf(TEXT("%s  Sun  %s  (light %s)   U to face it"), Arrow, *AstroUIFormat::Distance(Distance), *Light)));
+    SunPointer->SetText(FText::FromString(FString::Printf(TEXT("%s  %s  %s  (light %s)   U to face it"), Arrow, *Sim->GetRegistry().Get(Star).DisplayName.ToString(), *AstroUIFormat::Distance(Distance), *Light)));
     Cast<UCanvasPanelSlot>(SunPointer->Slot)->SetPosition(Pos);
     SunPointer->SetVisibility(ESlateVisibility::HitTestInvisible);
 }
@@ -913,6 +947,15 @@ void UAstroHUDWidget::UpdateMarkers()
         Markers.Add(Marker);
     }
 
+    const bool bBetweenStars = AAstroStarSkyActor::IsLocalStarInSky(this);
+    for (int32 i = bBetweenStars ? 0 : Registry.Num(); i < Markers.Num(); ++i)
+    {
+        Markers[i]->SetVisibility(ESlateVisibility::Collapsed); // left over from a bigger system
+    }
+    if (bBetweenStars)
+    {
+        return;
+    }
     const FAstroVector3d Eye = Sim->EngineToSimPosition(PC->PlayerCameraManager->GetCameraLocation());
     const float Scale = UWidgetLayoutLibrary::GetViewportScale(this);
     const float FOV = PC->PlayerCameraManager->GetFOVAngle();
@@ -984,6 +1027,9 @@ void UAstroHUDWidget::UpdateFacts()
     }
     if (Index == INDEX_NONE)
     {
+        const UAstroInterstellarSubsystem* Flight = UAstroInterstellarSubsystem::Get(this);
+        const bool bStar = !SelectedBody.IsNone() && !(Flight && Flight->IsFlying()) && UpdateStarFacts();
+        FactsPanel->SetVisibility(bStar ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
         return;
     }
     const FBodyRegistry& Registry = Sim->GetRegistry();
@@ -1027,6 +1073,18 @@ void UAstroHUDWidget::UpdateFacts()
         Lines.Add(FString::Printf(TEXT("Moons in AstroVerse  %d"), Body.ChildIndices.Num()));
     }
     Lines.Add(FString::Printf(TEXT("Distance from you  %s"), *AstroUIFormat::Distance((Pos - Eye).Length())));
+    if (const FAstroExoplanetRow* Exo = Row ? nullptr : FAstroStarSystems::FindPlanet(Body.BodyID))
+    {
+        Lines.Add(FString::Printf(TEXT("Temperature  about %.0f K  (%.0f C) without greenhouse warming"), Exo->EquilibriumTemperatureK, Exo->EquilibriumTemperatureK - 273.15));
+        Lines.Add(FString::Printf(TEXT("Starlight  %.2f x Earth's"), Exo->InsolationEarth));
+        if (Exo->bTidallyLocked)
+        {
+            Lines.Add(TEXT("Probably tidally locked: one side always faces the star"));
+        }
+        Lines.Add(FString::Printf(TEXT("Discovered  %d, %s"), Exo->DiscoveryYear, *Exo->DiscoveryMethod.ToLower()));
+        Lines.Add(TEXT(""));
+        Lines.Add(TEXT("Orbit, size and mass are measured or estimated by astronomers (NASA Exoplanet Archive). Nobody has seen its surface: what you see here is an artist's impression."));
+    }
     if (Row)
     {
         if (Row->MeanSurfaceTemperatureK > 0.0)
@@ -1087,7 +1145,7 @@ void UAstroHUDWidget::OnSlowerClicked()
 
 void UAstroHUDWidget::OnMissionButtonClicked()
 {
-    if (UAstroMissionSubsystem* Active = UAstroMissionSubsystem::Get(this); Active && Active->GetStatus().bActive)
+    if (UAstroMissionSubsystem* Active = UAstroMissionSubsystem::Get(this); Active && Active->GetStatus().bActive && !Active->GetStatus().bIdle)
     {
         Active->Abort();
         MissionPanel->SetVisibility(ESlateVisibility::Collapsed);
@@ -1113,10 +1171,11 @@ void UAstroHUDWidget::SetMissionPanelMode(bool bChoosing)
     bMissionChoosing = bChoosing;
     MissionHeadText->SetText(FText::FromString(bChoosing ? TEXT("Choose a destination") : TEXT("Launch to Earth orbit")));
     MissionInfoText->SetText(FText::FromString(bChoosing
-        ? TEXT("You are aboard Odyssey in Earth orbit.\nPick where to go, then engage the main engines.")
+        ? TEXT("You are aboard Odyssey.\nPick where to go, then engage the main engines.")
         : TEXT("Rocket from the pad to orbit, dock with the ring ship Odyssey.\nYou choose the destination once you are in orbit.")));
     MissionGoText->SetText(FText::FromString(bChoosing ? TEXT("  ENGAGE  ") : TEXT("  LAUNCH  ")));
     MissionDestRow->SetVisibility(bChoosing ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+    MissionScopeButton->SetVisibility(bChoosing ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
     MissionModeButton->SetVisibility(bChoosing ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
     MissionVehicleRow->SetVisibility(bChoosing ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
 }
@@ -1155,16 +1214,58 @@ void UAstroHUDWidget::OnMissionLaunchClicked()
     {
         if (UAstroMissionSubsystem* Mission = UAstroMissionSubsystem::Get(this))
         {
-            Mission->ChooseDestination(MissionDestination);
+            Mission->ChooseDestination(bMissionStars ? MissionStar : MissionDestination);
         }
         return;
     }
     OnMissionRequested.Broadcast(NAME_None, bMissionPilot, MissionVehicle);
 }
 
+void UAstroHUDWidget::OnMissionScopeClicked()
+{
+    bMissionStars = !bMissionStars;
+    RefreshMissionPanel(0);
+}
+
 void UAstroHUDWidget::RefreshMissionPanel(int32 Step)
 {
     const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
+    if (MissionScopeText)
+    {
+        MissionScopeText->SetText(FText::FromString(bMissionStars ? TEXT("  Range:  OTHER STARS  ") : TEXT("  Range:  THIS SYSTEM  (click for other stars)  ")));
+    }
+    if (bMissionStars && Sim && Sim->IsReady())
+    {
+        // Featured systems nearest first, plus the selected star, whatever it is.
+        TArray<FName> Stars = FAstroStarSystems::List(Sim->GetSystem().PositionPc, true);
+        Stars.Remove(Sim->GetSystem().SystemID);
+        if (const int32 Selected = SelectedStarIndex(); Selected != INDEX_NONE && !Stars.Contains(StarCard.SystemID) && StarCard.SystemID != Sim->GetSystem().SystemID)
+        {
+            Stars.Insert(StarCard.SystemID, 0);
+            if (MissionStar.IsNone()) { MissionStar = StarCard.SystemID; }
+        }
+        if (Stars.Num() > 0)
+        {
+            MissionStar = Stars[(FMath::Max(0, Stars.IndexOfByKey(MissionStar)) + Step + Stars.Num()) % Stars.Num()];
+        }
+        FAstroStarSystemInfo Info;
+        if (FAstroStarSystems::Resolve(MissionStar, Info))
+        {
+            double Ly = 0.0, Crew = 0.0, EarthTime = 0.0;
+            UAstroInterstellarSubsystem::Estimate(this, Info, Ly, Crew, EarthTime);
+            MissionDestText->SetText(FText::FromString(FString::Printf(TEXT("To:  %s"), *Info.DisplayName)));
+            FString Note = FString::Printf(TEXT("%.1f light-years, %d known planet%s.\nAt 1 g: %.1f years for you, %.1f on Earth."), Ly, Info.PlanetCount,
+                Info.PlanetCount == 1 ? TEXT("") : TEXT("s"), Crew, EarthTime);
+            if (!Info.Summary.IsEmpty() && MissionStar != FAstroStarSystems::Home()) { Note += TEXT("\n") + Info.Summary; }
+            MissionInfoText->SetText(FText::FromString(Note));
+            MissionInfoText->SetWrapTextAt(330.0f);
+        }
+        return;
+    }
+    if (bMissionChoosing && MissionInfoText)
+    {
+        MissionInfoText->SetText(FText::FromString(TEXT("You are aboard Odyssey.\nPick where to go, then engage the main engines.")));
+    }
     if (Sim && Sim->IsReady())
     {
         // Destinations: every body but the Sun and Earth, planets by distance then their moons.
@@ -1181,7 +1282,8 @@ void UAstroHUDWidget::RefreshMissionPanel(int32 Step)
         Primaries.Sort([&](int32 A, int32 B) { return Registry.Get(A).Elements.SemiMajorAxis < Registry.Get(B).Elements.SemiMajorAxis; });
         for (int32 P : Primaries)
         {
-            if (Registry.Get(P).BodyID != TEXT("Earth")) { List.Add(Registry.Get(P).BodyID); }
+            const UAstroMissionSubsystem* Mission = UAstroMissionSubsystem::Get(this);
+            if (Registry.Get(P).BodyID != TEXT("Earth") || (Mission && Mission->GetStatus().bIdle)) { List.Add(Registry.Get(P).BodyID); }
             for (int32 m = 0; m < Registry.Num(); ++m)
             {
                 if (Registry.Get(m).ParentIndex == P && Registry.Get(m).BodyType == EAstroBodyType::Moon) { List.Add(Registry.Get(m).BodyID); }
@@ -1195,7 +1297,11 @@ void UAstroHUDWidget::RefreshMissionPanel(int32 Step)
             MissionDestination = List[Index];
         }
     }
-    if (MissionDestText) { MissionDestText->SetText(FText::FromString(FString::Printf(TEXT("To:  %s"), *MissionDestination.ToString()))); }
+    if (MissionDestText)
+    {
+        const int32 Dest = Sim && Sim->IsReady() ? Sim->FindBodyIndex(MissionDestination) : INDEX_NONE;
+        MissionDestText->SetText(FText::FromString(FString::Printf(TEXT("To:  %s"), Dest != INDEX_NONE ? *Sim->GetRegistry().Get(Dest).DisplayName.ToString() : TEXT("(no planets here)"))));
+    }
     if (MissionModeText)
     {
         MissionModeText->SetText(FText::FromString(bMissionPilot ? TEXT("  Mode:  YOU PILOT (in space: docking + flight)  ") : TEXT("  Mode:  Autopilot (watch)  ")));

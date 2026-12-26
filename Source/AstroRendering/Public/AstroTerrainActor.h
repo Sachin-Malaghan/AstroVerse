@@ -24,6 +24,9 @@ public:
 
     virtual void Tick(float DeltaSeconds) override;
 
+    // Releases the current body (the star system is changing).
+    void DropBody() { Deactivate(); }
+
     UPROPERTY(VisibleAnywhere, Category = "Astro|Terrain")
     TObjectPtr<UProceduralMeshComponent> Mesh;
 

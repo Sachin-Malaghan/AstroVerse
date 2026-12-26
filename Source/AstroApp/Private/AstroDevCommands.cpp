@@ -318,6 +318,22 @@ namespace
             if (Pawn && Args.Num() > 0) { Pawn->AddZoomSteps(FCString::Atof(*Args[0])); }
         }));
 
+    FAutoConsoleCommandWithWorldAndArgs GAstroCmdStarFace(
+        TEXT("astro.Star.Face"), TEXT("astro.Star.Face <name> [fov] - select a star and turn to it, optionally through the telescope"),
+        FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+        {
+            AAstroPlayerController* PC = World ? Cast<AAstroPlayerController>(World->GetFirstPlayerController()) : nullptr;
+            AAstroPawnBase* Pawn = PC ? Cast<AAstroPawnBase>(PC->GetPawn()) : nullptr;
+            const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(World);
+            FAstroStarSystemInfo Star;
+            if (Pawn && Sim && Args.Num() > 0 && FAstroStarSystems::Resolve(FName(*Args[0]), Star))
+            {
+                PC->SelectBody(Star.SystemID);
+                Pawn->FaceDirection((Star.PositionPc - Sim->GetObserverPc()).Normalized());
+                if (Args.Num() > 1) { Pawn->SetTelescopeFOV(FCString::Atof(*Args[1])); }
+            }
+        }));
+
     FAutoConsoleCommandWithWorldAndArgs GAstroCmdUIToggle(
         TEXT("astro.UI.Toggle"), TEXT("astro.UI.Toggle HUD|Help|Menu|Mission"),
         FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)

@@ -11,6 +11,7 @@
 //   CamLocal, PixLocal  float3  camera / shaded point, shell-local (mesh units / 50)
 //   SunDirLocal         float3  direction to the star, shell-local
 //   SunLux              float   illuminance at the body (lux)
+//   StarColour          float3  colour of the star's light (white for the Sun)
 //   GroundRadius        float   solid surface / cloud-top radius (fraction of R_top)
 //   RayleighBeta        float3
 //   RayleighH           float
@@ -119,4 +120,4 @@ for (int seg = 0; seg < 2; ++seg)
 
 float3 viewT = exp(-(RayleighBeta * odR + MieBeta * 1.1 * odM));
 float opacity = saturate(1.0 - dot(viewT, float3(0.3333, 0.3333, 0.3334)));
-return float4(inscatter * SunLux, opacity);
+return float4(inscatter * StarColour * SunLux, opacity);

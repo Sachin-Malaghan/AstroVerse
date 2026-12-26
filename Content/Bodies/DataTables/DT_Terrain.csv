@@ -34,3 +34,11 @@ Umbriel,False,True,1754,234,0.5,0.8,1.5,46.8,,,0,0,0,0,0,Procedural.
 Titania,False,True,2367,316,0.5,0.8,1.5,63.1,,,0,0,0,0,0,Procedural.
 Oberon,False,True,2284,305,0.5,0.8,1.5,60.9,,,0,0,0,0,0,Procedural.
 Triton,False,True,4000,541,0.5,0.8,0.3,108.3,,,0,0,0,0,0,Procedural.
+ExoTemperate,False,True,220,9,0.5,0.6,0,0,Bodies/Terrain/Exo_Temperate_Ocean.png,Bodies/Terrain/Exo_Temperate_Height.png,-1500,6000,0,0,0,"Exoplanet class: artist's impression."
+ExoDesert,False,True,260,8,0.52,0.8,0.6,2,,Bodies/Terrain/Exo_Desert_Height.png,-3000,6000,0,0,0,"Exoplanet class: artist's impression."
+ExoLava,False,True,300,7,0.55,1.0,0,0,,Bodies/Terrain/Exo_Lava_Height.png,-1500,4500,0,0,0,"Exoplanet class: artist's impression."
+ExoIce,False,True,200,8,0.5,0.6,0.4,2,,Bodies/Terrain/Exo_Ice_Height.png,-1500,3500,0,0,0,"Exoplanet class: artist's impression."
+ExoSubNeptune,False,False,0,500,0.5,0,0,0,,,0,0,0,0,0,"No solid surface."
+ExoColdGiant,False,False,0,500,0.5,0,0,0,,,0,0,0,0,0,"No solid surface."
+ExoWarmGiant,False,False,0,500,0.5,0,0,0,,,0,0,0,0,0,"No solid surface."
+ExoHotGiant,False,False,0,500,0.5,0,0,0,,,0,0,0,0,0,"No solid surface."

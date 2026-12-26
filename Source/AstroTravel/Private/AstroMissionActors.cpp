@@ -425,6 +425,7 @@ void AAstroRingShipActor::AddFlood(const TCHAR* Name, const FVector& PosM, const
     S->SetOuterConeAngle(34.0f);
     S->SetLightColor(FLinearColor(1.0f, 0.93f, 0.82f));
     S->SetCastShadows(false);
+    Floods.Add(S);
 }
 
 AAstroRingShipActor::AAstroRingShipActor()
@@ -567,6 +568,12 @@ void AAstroRingShipActor::SetShipTransform(const FVector& Centre, const FQuat& R
 void AAstroRingShipActor::SetEngines(float Power, double ExposureWhite)
 {
     White = ExposureWhite;
+    // Full power in sunlight; between the stars, where the camera's exposure is thousands of
+    // times longer, dimmed to light the hull rather than burn it out.
+    for (USpotLightComponent* S : Floods)
+    {
+        S->SetIntensity(static_cast<float>(FMath::Min(60000.0, 1500.0 * ExposureWhite)));
+    }
     for (int32 k = 0; k < EnginePlumes.Num(); ++k)
     {
         EnginePlumes[k]->SetVisibility(Power > 0.01f);

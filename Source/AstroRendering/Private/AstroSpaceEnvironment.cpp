@@ -141,7 +141,8 @@ void AAstroSpaceEnvironment::Tick(float DeltaSeconds)
     SunLuxAtCamera = Registry.Get(StarIndex).LuminosityWatts / (4.0 * AstroConstants::Pi * Distance * Distance) * Settings->LuminousEfficacy;
 
     // Incident-light meter (calibration constant C = 250): EV100 = log2(E * 100 / C) = log2(E / 2.5).
-    double TargetEV = FMath::Log2(FMath::Max(SunLuxAtCamera, 1e-3) / 2.5)
+    // Between the stars there is no sunlight to meter: hold the exposure of ~160 AU out.
+    double TargetEV = FMath::Log2(FMath::Max(SunLuxAtCamera, 5.0) / 2.5)
         - Settings->ExposureCompensation - CVarAstroExposureCompensation.GetValueOnGameThread();
     // The engine's cached lighting (Lumen / sky capture) can't represent exposures above
     // EV ~24 in FP16; skimming the Sun reaches 27. Cap it: only within ~0.1 AU of the Sun
@@ -171,7 +172,6 @@ void AAstroSpaceEnvironment::Tick(float DeltaSeconds)
         }
     }
 
-    double Daylight = 0.0;
     UpdateSkyAtmosphere(Sim, CameraSim, Daylight);
 
     if (StarFieldMID)
@@ -185,10 +185,14 @@ void AAstroSpaceEnvironment::Tick(float DeltaSeconds)
         // ...and a sunlit sky overhead washes them out.
         const bool bEnhanced = GetMilkyWayMode() != 0;
         const double Guide = IsMilkyWayGuideOn() ? 1.3 : 1.0; // teaching mode: brighter still
-        const double Display = bEnhanced ? Settings->EnhancedStarDisplayBrightness : Settings->StarDisplayBrightness;
+        const double Display = Settings->EnhancedStarDisplayBrightness;
         const double StarNits = Guide * Display * 1.2 * FMath::Pow(2.0, CurrentEV100) * (1.0 - 0.995 * Daylight);
-        StarFieldMID->SetScalarParameterValue(TEXT("BandStrength"), static_cast<float>(bEnhanced ? Settings->EnhancedBandStrength : 0.0));
-        StarFieldMID->SetScalarParameterValue(TEXT("StarGain"), static_cast<float>(bEnhanced ? Settings->EnhancedStarGain : 1.0));
+        // The stars are the catalogue's (AAstroStarSkyActor); this pass draws only the unresolved
+        // glow of the galaxy. Realistic keeps it as faint as it is beside a sunlit planet.
+        StarFieldMID->SetScalarParameterValue(TEXT("BandStrength"), static_cast<float>(Settings->EnhancedBandStrength * (bEnhanced ? 1.0 : 0.2)));
+        StarFieldMID->SetScalarParameterValue(TEXT("StarGain"), 0.0f);
+        const FAstroVector3d& Beta = Sim->GetObserverBeta();
+        StarFieldMID->SetVectorParameterValue(TEXT("Beta"), ToParam(Sim->SimToEngineDirection(Beta)));
         StarFieldMID->SetScalarParameterValue(TEXT("StarNits"), static_cast<float>(StarNits));
     }
 
@@ -197,7 +201,15 @@ void AAstroSpaceEnvironment::Tick(float DeltaSeconds)
     if (const AStar* Star = Cast<AStar>(Sim->GetBodyActor(StarIndex)))
     {
         Star->SunLight->SetIntensity(static_cast<float>(SunLuxAtCamera));
+        Star->SunLight->SetLightColor(UBodyShadingComponent::StarlightColour(Registry.Get(StarIndex).TemperatureK));
     }
+}
+
+void AAstroSpaceEnvironment::ResetSkyBody()
+{
+    SkyBodyIndex = INDEX_NONE;
+    SkyAtmosphere->SetVisibility(false);
+    SkyLight->SetVisibility(false);
 }
 
 void AAstroSpaceEnvironment::UpdateSkyAtmosphere(const UAstroSimulationSubsystem* Sim, const FAstroVector3d& CameraSim, double& OutDaylight)

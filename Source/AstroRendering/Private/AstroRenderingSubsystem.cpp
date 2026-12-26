@@ -5,6 +5,7 @@
 #include "AstroSimulationSubsystem.h"
 #include "AstroSpaceEnvironment.h"
 #include "AstroBeltActor.h"
+#include "AstroStarSkyActor.h"
 #include "AstroTerrainActor.h"
 #include "BodyShadingComponent.h"
 #include "Engine/DataTable.h"
@@ -92,7 +93,7 @@ void UAstroRenderingSubsystem::LoadAppearance()
 
 bool UAstroRenderingSubsystem::TryDecorate()
 {
-    const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
+    UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
     // Wait until the simulation has loaded and spawned its bodies.
     if (!Sim || !Sim->IsReady() || !Sim->GetBodyActor(0))
     {
@@ -100,17 +101,13 @@ bool UAstroRenderingSubsystem::TryDecorate()
     }
 
     LoadAppearance();
-    for (int32 i = 0; i < Sim->GetRegistry().Num(); ++i)
+    DecorateBodies();
+    Sim->OnSystemChanging.AddWeakLambda(this, [this]()
     {
-        AAstroBody* Body = Sim->GetBodyActor(i);
-        if (!Body || Body->FindComponentByClass<UBodyShadingComponent>())
-        {
-            continue;
-        }
-        UBodyShadingComponent* Shading = NewObject<UBodyShadingComponent>(Body, TEXT("Shading"));
-        Shading->Configure(Appearance.Find(Sim->GetRegistry().Get(i).BodyID));
-        Shading->RegisterComponent();
-    }
+        if (Terrain.IsValid()) { Terrain->DropBody(); }
+        if (Environment.IsValid()) { Environment->ResetSkyBody(); }
+    });
+    Sim->OnSystemChanged.AddUObject(this, &UAstroRenderingSubsystem::DecorateBodies);
 
     FActorSpawnParameters Params;
     Params.Name = TEXT("AstroSpaceEnvironment");
@@ -118,6 +115,9 @@ bool UAstroRenderingSubsystem::TryDecorate()
     FActorSpawnParameters BeltParams;
     BeltParams.Name = TEXT("AstroBelts");
     GetWorld()->SpawnActor<AAstroBeltActor>(BeltParams);
+    FActorSpawnParameters StarParams;
+    StarParams.Name = TEXT("AstroStars");
+    GetWorld()->SpawnActor<AAstroStarSkyActor>(StarParams);
     FActorSpawnParameters TerrainParams;
     TerrainParams.Name = TEXT("AstroTerrain");
     Terrain = GetWorld()->SpawnActor<AAstroTerrainActor>(TerrainParams);
@@ -127,6 +127,33 @@ bool UAstroRenderingSubsystem::TryDecorate()
     UE_LOG(LogAstroRendering, Log, TEXT("Decorated %d bodies (%d appearance rows); %s render budget."),
         Sim->GetRegistry().Num(), Appearance.Num(), *GetBudgetName());
     return true;
+}
+
+const FAstroBodyAppearanceRow* UAstroRenderingSubsystem::FindAppearance(const FBodyDefinition& Body)
+{
+    const FAstroBodyAppearanceRow* Row = Appearance.Find(Body.BodyID);
+    if (!Row)
+    {
+        // Other stars use the Sun's surface (tinted to their temperature); exoplanets their class.
+        Row = Appearance.Find(Body.BodyType == EAstroBodyType::Star ? FName(TEXT("Sun")) : Body.AppearanceClass);
+    }
+    return Row;
+}
+
+void UAstroRenderingSubsystem::DecorateBodies()
+{
+    const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
+    for (int32 i = 0; i < Sim->GetRegistry().Num(); ++i)
+    {
+        AAstroBody* Body = Sim->GetBodyActor(i);
+        if (!Body || Body->FindComponentByClass<UBodyShadingComponent>())
+        {
+            continue;
+        }
+        UBodyShadingComponent* Shading = NewObject<UBodyShadingComponent>(Body, TEXT("Shading"));
+        Shading->Configure(FindAppearance(Sim->GetRegistry().Get(i)));
+        Shading->RegisterComponent();
+    }
 }
 
 FString UAstroRenderingSubsystem::GetBudgetName() const

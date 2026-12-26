@@ -2,6 +2,7 @@
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
 #include "BodyFactsRow.h"
+#include "AstroStarSystems.h"
 #include "Math/AstroVector3d.h"
 #include "AstroHUDWidget.generated.h"
 // God-mode time HUD + teaching-mode facts panel, built entirely in C++ (no widget assets).
@@ -89,6 +90,21 @@ private:
     void UpdateSkyGuide();
     void UpdateSunPointer();
     void UpdateMission();
+    // AstroHUDSky.cpp: constellations, star names, the selected star, interstellar instruments.
+    void UpdateStars();
+    bool UpdateStarFacts();
+    int32 SelectedStarIndex() const;
+    bool ProjectStar(int32 Index, FVector2D& OutScreen, double* OutMagnitude = nullptr) const;
+    FString InterstellarText() const;
+    UPROPERTY() TArray<TObjectPtr<UTextBlock>> StarLabels;
+    mutable FName StarCardFor;
+    mutable FAstroStarSystemInfo StarCard;
+    UFUNCTION() void OnMissionScopeClicked();
+    UPROPERTY() TObjectPtr<UTextBlock> MissionScopeText;
+    UPROPERTY() TObjectPtr<UWidget> MissionScopeButton;
+    bool bMissionStars = false; // the picker lists other stars instead of this system's bodies
+    FName MissionStar;
+    FName BuiltForSystem;       // star system the lists and orbit lines were built for
     bool bMissionCaption = false;
     void DockCaption(bool bMissionLayout);
     UPROPERTY() TObjectPtr<class UCanvasPanelSlot> CaptionSlot;

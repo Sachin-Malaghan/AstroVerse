@@ -25,7 +25,8 @@
 //   StarTex       Texture
 //   StarNits      float   luminance of a full-white texel
 //   BandStrength  float   enhanced band brightness (0 = realistic)
-//   StarGain      float   star brightness multiplier in enhanced mode
+//   StarGain      float   brightness of the map's own stars (0: the catalogue draws the stars)
+//   Beta          float3  observer velocity / c, engine world space (relativistic flight)
 //
 // Empty space is detected from the raw depth buffer: with reverse-Z, nothing drawn = 0.
 // (A linear-depth threshold can't work here: scaled-space bodies are also ~1e11 cm away.)
@@ -65,6 +66,20 @@ if (LookupDeviceZ(ViewportUVToBufferUV(ScreenUV)) > 0.0)
 }
 const float PI = 3.14159265;
 float3 v = normalize(ViewDirWS);
+float boost = 1.0;
+float beta = length(Beta);
+if (beta > 1e-4)
+{
+    // Undo aberration: which rest-frame direction is seen here? Ahead the glow piles up and
+    // brightens (I ~ D^3 and up), behind it fades; held to a range the display can show.
+    float3 n = Beta / beta;
+    float c1 = dot(v, n);
+    float c0 = clamp((c1 - beta) / (1.0 - beta * c1), -1.0, 1.0);
+    float3 perp = v - n * c1;
+    float pl = length(perp);
+    v = pl > 1e-6 ? n * c0 + perp * (sqrt(1.0 - c0 * c0) / pl) : v;
+    boost = clamp(pow((1.0 + beta * c0) / sqrt(max(1.0 - beta * beta, 1e-6)), 1.5), 0.02, 3.5);
+}
 float gx = dot(v, GalX), gy = dot(v, GalY), gz = dot(v, GalZ);
 float l = atan2(gy, gx);            // galactic longitude, radians
 float b = asin(clamp(gz, -1.0, 1.0)); // galactic latitude
@@ -104,4 +119,4 @@ float warm = saturate(core * 1.5 + centre * 0.3 + dust * 0.35);
 float3 colour = lerp(float3(0.6, 0.66, 1.0), float3(1.0, 0.8, 0.62), warm);
 colour += float3(0.12, 0.0, 0.1) * saturate(glow * 2.0) * (1.0 - warm); // violet haze in the star clouds
 float3 band = colour * glow * BandStrength;
-return SceneColor + (band + stars * StarGain) * StarNits;
+return SceneColor + (band * boost + stars * StarGain) * StarNits;

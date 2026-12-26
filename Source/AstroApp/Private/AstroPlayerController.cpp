@@ -20,6 +20,10 @@
 #include "AstroTourSubsystem.h"
 #include "AstroSiteSubsystem.h"
 #include "AstroMissionSubsystem.h"
+#include "AstroInterstellarSubsystem.h"
+#include "AstroStarCatalog.h"
+#include "AstroStarSkyActor.h"
+#include "Physics/Relativity.h"
 #include "AstroVehicleData.h"
 #include "AstroScaleDomainSubsystem.h"
 #include "AstroSimulationSubsystem.h"
@@ -50,6 +54,15 @@ void AAstroPlayerController::BeginPlay()
         }
     }
     ApplyGameInputMode();
+    if (UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this))
+    {
+        Sim->OnSystemChanging.AddWeakLambda(this, [this]()
+        {
+            ClearSite();
+            SelectBody(NAME_None);
+            if (UAstroTourSubsystem* Tour = UAstroTourSubsystem::Get(this); Tour && Tour->IsRunning()) { Tour->Stop(); }
+        });
+    }
 
     if (UAstroUISubsystem* UI = UAstroUISubsystem::Get(this))
     {
@@ -220,6 +233,11 @@ void AAstroPlayerController::PlayerTick(float DeltaTime)
         UI->SetViewerStatus(FString::Printf(TEXT("Mission  -  %s"), *Mission->GetStatus().PhaseText));
         return;
     }
+    if (const UAstroInterstellarSubsystem* Flight = UAstroInterstellarSubsystem::Get(this); Flight && Flight->IsFlying())
+    {
+        UI->SetViewerStatus(FString::Printf(TEXT("Interstellar space   -   drag to look around, Z / X telescope, W / S time, T skip")));
+        return;
+    }
     if (const UAstroTravelSubsystem* Travel = UAstroTravelSubsystem::Get(this); Travel && Travel->IsTravelling())
     {
         UI->SetViewerStatus(FString::Printf(TEXT("In transit to %s"), *Travel->GetDestination().ToString()));
@@ -232,7 +250,8 @@ void AAstroPlayerController::PlayerTick(float DeltaTime)
         Viewer->GetLocomotion() == EAstroLocomotion::Walking ? TEXT("On") : TEXT("Near"), *Where,
         *AstroUIFormat::Distance(Viewer->GetAltitude()), *AstroUIFormat::Speed(Viewer->GetSpeedMetersPerSecond()),
         Sim->IsRotatingFrame() ? TEXT("surface frame") : TEXT("orbital frame"))
-        + (Viewer->GetTelescopeZoom() > 1.05f ? FString::Printf(TEXT("   -   telescope %.0fx"), Viewer->GetTelescopeZoom()) : FString()));
+        + (Viewer->GetTelescopeZoom() > 1.05f ? FString::Printf(TEXT("   -   telescope %.0fx, stars to magnitude %.1f"), Viewer->GetTelescopeZoom(),
+            FMath::Min(AAstroStarSkyActor::GetLimitMagnitude(this), 14.0)) : FString()));
 }
 
 void AAstroPlayerController::SetupInputComponent()
@@ -358,6 +377,36 @@ FName AAstroPlayerController::FindBodyAtScreen(FVector2D ScreenPosition, float M
     return Best;
 }
 
+FName AAstroPlayerController::FindStarAtScreen(FVector2D ScreenPosition, float MaxPixels) const
+{
+    const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
+    const UAstroScaleDomainSubsystem* Domains = UAstroScaleDomainSubsystem::Get(this);
+    FVector Origin, Direction;
+    if (!Sim || !Sim->IsReady() || !PlayerCameraManager || (Domains && Domains->GetDomain() == EAstroScaleDomain::Galaxy)
+        || !DeprojectScreenPositionToWorld(ScreenPosition.X, ScreenPosition.Y, Origin, Direction))
+    {
+        return NAME_None;
+    }
+    // A click on a planet's disc, or on the ground, isn't a click on the star behind it.
+    const FAstroVector3d Look = Sim->EngineToSimDirection(Direction).Normalized();
+    const FAstroVector3d Eye = Sim->EngineToSimPosition(PlayerCameraManager->GetCameraLocation());
+    for (int32 i = 0; i < Sim->GetRegistry().Num(); ++i)
+    {
+        const FAstroVector3d To = Sim->GetSimulation().GetBodyState(i).Position - Eye;
+        const double D = To.Length();
+        if (To.Dot(Look) / D > FMath::Cos(FMath::Asin(FMath::Min(1.0, Sim->GetRegistry().Get(i).EquatorialRadiusMeters / D))))
+        {
+            return NAME_None;
+        }
+    }
+    int32 SizeX = 0, SizeY = 0;
+    GetViewportSize(SizeX, SizeY);
+    const double PerPixel = 2.0 * FMath::Tan(FMath::DegreesToRadians(0.5 * PlayerCameraManager->GetFOVAngle())) / FMath::Max(SizeX, 1);
+    const int32 Star = FAstroStarCatalog::Get().FindNearDirection(Look, Sim->GetObserverPc(), Sim->GetObserverBeta(), MaxPixels * PerPixel,
+        AAstroStarSkyActor::GetLimitMagnitude(this));
+    return Star == INDEX_NONE ? NAME_None : FAstroStarSystems::IdForStar(Star);
+}
+
 void AAstroPlayerController::OnSelect(const FInputActionValue& Value)
 {
     // Press: remember where, so a drag (camera turn) isn't taken for a click.
@@ -378,7 +427,11 @@ void AAstroPlayerController::OnSelectReleased(const FInputActionValue& Value)
     {
         return; // that was a drag
     }
-    const FName Under = FindBodyAtScreen(FVector2D(X, Y));
+    FName Under = FindBodyAtScreen(FVector2D(X, Y));
+    if (Under.IsNone())
+    {
+        Under = FindStarAtScreen(FVector2D(X, Y));
+    }
     const double Now = FPlatformTime::Seconds();
     const bool bDouble = !Under.IsNone() && Under == LastClickBody && Now - LastClickTime < 0.4;
     LastClickTime = Now;
@@ -398,7 +451,8 @@ void AAstroPlayerController::OnSelectReleased(const FInputActionValue& Value)
 void AAstroPlayerController::OnLockAction(const FInputActionValue& Value)
 {
     UAstroActivationSubsystem* Activation = UAstroActivationSubsystem::Get(this);
-    if (!Activation || SelectedBody.IsNone())
+    const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
+    if (!Activation || !Sim || Sim->FindBodyIndex(SelectedBody) == INDEX_NONE)
     {
         return;
     }
@@ -468,6 +522,17 @@ void AAstroPlayerController::OnFocusAction(const FInputActionValue& Value)
         return;
     }
     UAstroUISubsystem* UI = UAstroUISubsystem::Get(this);
+    // A star: centre it in the view, ready for the telescope.
+    if (const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this); Sim && !SelectedBody.IsNone() && Sim->FindBodyIndex(SelectedBody) == INDEX_NONE)
+    {
+        FAstroStarSystemInfo Star;
+        if (FAstroStarSystems::Resolve(SelectedBody, Star))
+        {
+            Viewer->FaceDirection(Relativity::Aberrate((Star.PositionPc - Sim->GetObserverPc()).Normalized(), Sim->GetObserverBeta()));
+            if (UI) { UI->ShowToast(FString::Printf(TEXT("%s: hold Z to zoom the telescope in, X out, middle click to reset."), *Star.DisplayName)); }
+        }
+        return;
+    }
     // F toggles: orbit the selection (or the nearest body), or go back to free flight.
     const FName Target = !SelectedBody.IsNone() ? SelectedBody : Viewer->GetReferenceBody();
     if (Viewer->IsOrbiting() && (SelectedBody.IsNone() || Viewer->GetOrbitBody() == SelectedBody))
@@ -544,6 +609,10 @@ void AAstroPlayerController::OnFaceSunAction(const FInputActionValue& Value)
 
 void AAstroPlayerController::ToggleTour()
 {
+    if (const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this); Sim && Sim->IsReady() && !Sim->IsHomeSystem())
+    {
+        if (AAstroPawnBase* Viewer = Cast<AAstroPawnBase>(GetPawn())) { Viewer->GoHome(); } // the tour is of the solar system
+    }
     if (UAstroTourSubsystem* Tour = UAstroTourSubsystem::Get(this))
     {
         Tour->Toggle();
@@ -565,6 +634,22 @@ void AAstroPlayerController::OnTravelAction(const FInputActionValue& Value)
     if (Travel->IsTravelling())
     {
         Travel->FinishNow();
+        return;
+    }
+    if (UAstroInterstellarSubsystem* Flight = UAstroInterstellarSubsystem::Get(this); Flight && Flight->IsFlying())
+    {
+        Flight->FinishNow();
+        return;
+    }
+    // Another star: that takes the ship.
+    if (const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this); Sim && !SelectedBody.IsNone() && Sim->FindBodyIndex(SelectedBody) == INDEX_NONE)
+    {
+        const FName Star = SelectedBody;
+        UAstroMissionSubsystem* Mission = UAstroMissionSubsystem::Get(this);
+        if (UAstroUISubsystem* UI = UAstroUISubsystem::Get(this); (!Mission || !Mission->VoyageTo(Star)) && UI)
+        {
+            UI->ShowToast(TEXT("Can't set out for that star now: its distance isn't known, or a mission is under way."));
+        }
         return;
     }
     const FName Target = SelectedBody.IsNone() ? FindBodyUnderReticle() : SelectedBody;

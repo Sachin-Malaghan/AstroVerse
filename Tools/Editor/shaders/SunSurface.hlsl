@@ -9,6 +9,7 @@
 //   Time          float   seconds, for granulation drift
 //   ColorMix      float   how much of the map's orange hue to keep: 0.15 physical (the real
 //                         photosphere is white), ~0.9 cinematic (Solar System Scope look)
+//   StarColour    float3  tint for other stars (white = the Sun)
 //   Detail        float   contrast of the granulation / sunspot texture (1 physical, >1 cinematic)
 
 const float PI = 3.14159265;
@@ -37,4 +38,4 @@ float mu = saturate(dot(d, normalize(ViewDirLocal)));
 float3 u = float3(0.55, 0.65, 0.78);
 float3 limb = 1.0 - u * (1.0 - mu);
 float detail = saturate(0.5 + (lum - 0.5) * Detail);
-return surface * limb * Luminance * lerp(0.85, 1.15, detail);
+return surface * StarColour * limb * Luminance * lerp(0.85, 1.15, detail);

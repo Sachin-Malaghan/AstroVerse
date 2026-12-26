@@ -131,6 +131,7 @@ private:
     UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> EnginePlumes;
     UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> PlumeMIDs;
     UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> NavHalos;
+    UPROPERTY() TArray<TObjectPtr<class USpotLightComponent>> Floods;
     UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> NavMIDs;
     TArray<FNavLight> NavLights;
     float RingRpm = 2.36f;

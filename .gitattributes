@@ -8,6 +8,7 @@
 *.wav filter=lfs diff=lfs merge=lfs -text
 *.fbx filter=lfs diff=lfs merge=lfs -text
 *.glb filter=lfs diff=lfs merge=lfs -text
+Content/Sky/*.bin filter=lfs diff=lfs merge=lfs -text
 
 # Text sources: normalize line endings.
 *.cpp text

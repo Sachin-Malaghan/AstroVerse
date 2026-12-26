@@ -21,6 +21,8 @@ public:
     void SetCoronaLuminance(double Luminance);
     // Photosphere luminance, for the far-away point-source glow.
     void SetDiskLuminance(double Luminance) { DiskLuminance = Luminance; }
+    // Tint for stars other than the Sun (white).
+    void SetStarColour(const FLinearColor& Colour);
     void SetHaloLuminance(double Luminance, double Warmth = 0.0);
 
     virtual void OnRegister() override;

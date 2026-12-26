@@ -19,7 +19,9 @@ class ASTROBODIES_API FSolarSystemSimulation
 {
 public:
     // Seeds from the registry's mean elements at J2000, then integrates to StartSimSeconds.
-    void Initialize(const FBodyRegistry& InRegistry, double StartSimSeconds, double StepSeconds);
+    // bSeedAtStart places the bodies on their conics at StartSimSeconds instead: for exoplanets (whose
+    // orbital phase is unknown anyway) and dates centuries away.
+    void Initialize(const FBodyRegistry& InRegistry, double StartSimSeconds, double StepSeconds, bool bSeedAtStart = false);
 
     // Moves the whole system to TargetSimSeconds (forward or backward).
     void AdvanceTo(double TargetSimSeconds);
@@ -54,7 +56,7 @@ private:
 
     void RebuildParticles(const TArray<int32>& NBodyMoons);
     std::vector<FMassiveBodyState> BuildParticleStates(const TArray<FBodyInstantState>& FromBodyStates) const;
-    void SeedAtJ2000();
+    void SeedAt(double Time);
     void LoadIntoIntegrator(const std::vector<FMassiveBodyState>& Snapshot, double Time);
     void StepIntegrator(double Delta);
     void RebracketAt(double Time, const std::vector<FMassiveBodyState>& StateAtTime);

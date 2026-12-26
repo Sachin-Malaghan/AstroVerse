@@ -1,6 +1,7 @@
 // See CLAUDE.md "Small bodies".
 #include "AstroBeltActor.h"
 #include "AstroRenderingSubsystem.h"
+#include "AstroStarSkyActor.h"
 #include "AstroSimulationSubsystem.h"
 #include "AstroSpaceEnvironment.h"
 #include "Async/ParallelFor.h"
@@ -168,7 +169,13 @@ void AAstroBeltActor::Tick(float DeltaSeconds)
     Super::Tick(DeltaSeconds);
     const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
     const APlayerController* PC = GetWorld()->GetFirstPlayerController();
-    const bool bShow = CVarAstroBelts.GetValueOnGameThread() != 0 && !IsHidden();
+    double Daylight = 0.0;
+    if (const UAstroRenderingSubsystem* Rendering = UAstroRenderingSubsystem::Get(this); Rendering && Rendering->GetEnvironment())
+    {
+        Daylight = Rendering->GetEnvironment()->GetDaylight();
+    }
+    const bool bShow = CVarAstroBelts.GetValueOnGameThread() != 0 && !IsHidden() && Daylight < 0.95
+        && Sim && Sim->IsReady() && Sim->IsHomeSystem() && !AAstroStarSkyActor::IsLocalStarInSky(this);
     for (UInstancedStaticMeshComponent* ISM : Groups)
     {
         ISM->SetVisibility(bShow);
@@ -205,7 +212,7 @@ void AAstroBeltActor::Tick(float DeltaSeconds)
             const double CameraSun = FMath::Max((Sim->EngineToSimPosition(Camera) - Sun).Length(), 1.0);
             const double BeltPx = FMath::Atan(GroupRadiusAU[g] * AstroConstants::AstronomicalUnit / CameraSun) / RadPerPixel;
             const double Fade = FMath::Clamp(FMath::Pow(BeltPx / 220.0, 1.5), 0.0, 1.0);
-            Glows[g]->SetVectorParameterValue(TEXT("Glow"), GroupColour[g] * static_cast<float>(GroupBrightness[g] * White * Fade));
+            Glows[g]->SetVectorParameterValue(TEXT("Glow"), GroupColour[g] * static_cast<float>(GroupBrightness[g] * White * Fade * (1.0 - Daylight)));
         }
         const TArray<int32>& Members = GroupMembers[g];
         Scratch.SetNumUninitialized(Members.Num());

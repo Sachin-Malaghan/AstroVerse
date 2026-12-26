@@ -22,6 +22,7 @@
 //   Procedural    float   0..1 blend of fractal noise into the albedo (bodies with no map)
 //   RingInner / RingOuter  float  ring radii in planet radii (0 = no rings)
 //   RingTex       Texture  ring alpha/color strip (u = radial)
+//   StarColour    float3  colour of the star's light (white for the Sun)
 //   LatScale      float   maps' latitude from the mesh direction: A/C for geodetic maps (Earth), else 1
 //                         (the mesh is a scaled sphere, so its direction gives parametric latitude)
 
@@ -114,7 +115,7 @@ if (RingOuter > 0.0 && abs(L.z) > 1e-4)
     }
 }
 
-float3 radiance = albedo * diffuse * ringShadow * SunLux / PI;
+float3 radiance = albedo * StarColour * diffuse * ringShadow * SunLux / PI;
 
 // Clouds: brighten with their own diffuse term, shadow nothing (kept cheap).
 if (CloudAmount > 0.0)
@@ -122,7 +123,7 @@ if (CloudAmount > 0.0)
     float2 cuv = float2(frac(uv.x + CloudOffsetU), uv.y);
     float c = CloudTex.SampleGrad(CloudTexSampler, cuv, gx, gy).r * CloudAmount;
     float cloudLight = saturate(muGeo) * ringShadow * SunLux / PI;
-    radiance = lerp(radiance, float3(0.9, 0.9, 0.9) * cloudLight, c);
+    radiance = lerp(radiance, 0.9 * StarColour * cloudLight, c);
     NightNits *= (1.0 - c);
     SpecAmount *= (1.0 - c);
 }

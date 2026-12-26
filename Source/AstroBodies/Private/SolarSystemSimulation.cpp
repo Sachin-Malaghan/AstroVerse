@@ -20,7 +20,7 @@ namespace
     }
 }
 
-void FSolarSystemSimulation::Initialize(const FBodyRegistry& InRegistry, double StartSimSeconds, double InStepSeconds)
+void FSolarSystemSimulation::Initialize(const FBodyRegistry& InRegistry, double StartSimSeconds, double InStepSeconds, bool bSeedAtStart)
 {
     Registry = &InRegistry;
     StepSeconds = FMath::Max(1.0, InStepSeconds);
@@ -32,9 +32,10 @@ void FSolarSystemSimulation::Initialize(const FBodyRegistry& InRegistry, double 
         MoonElements[i] = Registry->Get(i).Elements;
     }
 
-    SeedAtJ2000();
+    const double SeedTime = bSeedAtStart ? StartSimSeconds : 0.0;
+    SeedAt(SeedTime);
     RebuildParticles({});
-    RebracketAt(0.0, BuildParticleStates(BodyStates));
+    RebracketAt(SeedTime, BuildParticleStates(BodyStates));
 
     // Warm-up integration from the element epoch to the requested start, uncapped.
     const int32 SavedMax = MaxStepsPerAdvance;
@@ -43,7 +44,7 @@ void FSolarSystemSimulation::Initialize(const FBodyRegistry& InRegistry, double 
     MaxStepsPerAdvance = SavedMax;
 }
 
-void FSolarSystemSimulation::SeedAtJ2000()
+void FSolarSystemSimulation::SeedAt(double Time)
 {
     // Heliocentric seeding: planet elements describe each planet system's barycenter.
     const int32 Star = Registry->GetStarIndex();
@@ -56,14 +57,14 @@ void FSolarSystemSimulation::SeedAtJ2000()
         {
             continue;
         }
-        const FOrbitalState Barycenter = Registry->ComputeRelativeStateAt(i, 0.0);
+        const FOrbitalState Barycenter = Registry->ComputeRelativeStateAt(i, Time);
 
         // Place moons relative to the planet, then shift the group so its barycenter matches.
         double SystemMass = Body.MassKg;
         FAstroVector3d MoonMomentPos, MoonMomentVel;
         for (int32 Moon : Body.ChildIndices)
         {
-            const FOrbitalState Rel = Registry->ComputeRelativeStateAt(Moon, 0.0);
+            const FOrbitalState Rel = Registry->ComputeRelativeStateAt(Moon, Time);
             BodyStates[Moon].Position = Rel.Position;
             BodyStates[Moon].Velocity = Rel.Velocity;
             const double MoonMass = Registry->Get(Moon).MassKg;

@@ -2,6 +2,7 @@
 #include "AstroMissionSubsystem.h"
 #include "AstroGeodesy.h"
 #include "AstroMissionActors.h"
+#include "AstroInterstellarSubsystem.h"
 #include "AstroVehicleData.h"
 #include "Engine/DirectionalLight.h"
 #include "Components/DirectionalLightComponent.h"
@@ -105,6 +106,16 @@ namespace
             if (UAstroMissionSubsystem* Mission = UAstroMissionSubsystem::Get(World); Mission && Args.Num() > 0)
             {
                 Mission->ChooseDestination(FName(*Args[0]));
+            }
+        }));
+
+    FAutoConsoleCommandWithWorldAndArgs GAstroCmdStarGo(
+        TEXT("astro.Star.Go"), TEXT("astro.Star.Go <system> - fly Odyssey to a star (ProximaCen, TRAPPIST1, Sirius, Sol...)"),
+        FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+        {
+            if (UAstroMissionSubsystem* Mission = UAstroMissionSubsystem::Get(World); Mission && Args.Num() > 0)
+            {
+                Mission->VoyageTo(FName(*Args[0]));
             }
         }));
 
@@ -344,21 +355,65 @@ void UAstroMissionSubsystem::StepPilotDocking(double RealDt)
 bool UAstroMissionSubsystem::ChooseDestination(FName Body)
 {
     const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
-    if (!Status.bActive || Status.Phase > EAstroMissionPhase::Docked || !Sim || Body == TEXT("Earth")
-        || Sim->FindBodyIndex(Body) == INDEX_NONE)
+    const bool bParked = Status.Phase == EAstroMissionPhase::Parked;
+    if (!Status.bActive || (Status.Phase > EAstroMissionPhase::Docked && !bParked) || !Sim || (Body == TEXT("Earth") && !bParked))
     {
         return false;
     }
+    FAstroStarSystemInfo Star;
+    const bool bStar = Sim->FindBodyIndex(Body) == INDEX_NONE;
+    if (bStar && (!FAstroStarSystems::Resolve(Body, Star) || Star.SystemID == Sim->GetSystem().SystemID))
+    {
+        return false;
+    }
+    const FString Where = bStar ? Star.DisplayName : Sim->GetRegistry().Get(Sim->FindBodyIndex(Body)).DisplayName.ToString();
     Destination = Body;
     Status.Destination = Body;
     Status.bAwaitingDestination = false;
     Status.PilotText.Reset();
-    Status.Title = FString::Printf(TEXT("%s  -  %s to %s from %s"), *Status.VehicleName, bPiloted ? TEXT("piloted mission") : TEXT("mission"), *Body.ToString(), *LaunchSiteName);
+    Status.bIdle = false;
+    Status.Title = FString::Printf(TEXT("%s  -  voyage to %s"), ShipName, *Where);
+    if (bParked)
+    {
+        BeginDeparture();
+        return Status.bActive;
+    }
     if (Status.Phase == EAstroMissionPhase::Docked)
     {
         PhaseSeconds = FMath::Max(PhaseSeconds, DockedSeconds - 2.0); // a short beat, then main engines
     }
-    SetEvent(FString::Printf(TEXT("Course set for %s"), *Body.ToString()));
+    SetEvent(FString::Printf(TEXT("Course set for %s"), *Where));
+    return true;
+}
+
+void UAstroMissionSubsystem::SpawnShip()
+{
+    FActorSpawnParameters Params;
+    Params.Name = MakeUniqueObjectName(GetWorld()->GetCurrentLevel(), AAstroRingShipActor::StaticClass(), TEXT("AstroMissionShip"));
+    Ship = GetWorld()->SpawnActor<AAstroRingShipActor>(Params);
+    Ship->SetActorHiddenInGame(true);
+}
+
+bool UAstroMissionSubsystem::VoyageTo(FName InDestination)
+{
+    if (Status.bActive && Status.Phase == EAstroMissionPhase::Parked)
+    {
+        return ChooseDestination(InDestination);
+    }
+    if (Status.bActive)
+    {
+        return false; // a launch or flight is under way
+    }
+    Abort();
+    SpawnShip();
+    Status.bActive = true;
+    Status.VehicleName = ShipName;
+    Status.Phase = EAstroMissionPhase::Parked;
+    if (!ChooseDestination(InDestination))
+    {
+        Abort();
+        return false;
+    }
     return true;
 }
 
@@ -372,6 +427,11 @@ bool UAstroMissionSubsystem::Launch(FName InDestination, double LatDeg, double L
         return false;
     }
     UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
+    if (Sim && Sim->IsReady() && !Sim->IsHomeSystem())
+    {
+        Abort();
+        Sim->LoadStarSystem(FAstroStarSystems::Home()); // the pads are all on Earth
+    }
     Earth = Sim && Sim->IsReady() ? Sim->FindBodyIndex(TEXT("Earth")) : INDEX_NONE;
     if (Earth == INDEX_NONE || (!InDestination.IsNone() && Sim->FindBodyIndex(InDestination) == INDEX_NONE))
     {
@@ -436,9 +496,7 @@ bool UAstroMissionSubsystem::Launch(FName InDestination, double LatDeg, double L
             Events.Emplace(E.T * ProfileScale, E.Text);
         }
     }
-    Params.Name = MakeUniqueObjectName(GetWorld()->GetCurrentLevel(), AAstroRingShipActor::StaticClass(), TEXT("AstroMissionShip"));
-    Ship = GetWorld()->SpawnActor<AAstroRingShipActor>(Params);
-    Ship->SetActorHiddenInGame(true);
+    SpawnShip();
 
     Destination = InDestination;
     Status = FAstroMissionStatus();
@@ -491,6 +549,12 @@ void UAstroMissionSubsystem::Abort()
     {
         Travel->OnPathApplied.RemoveAll(this);
         Travel->OnTravelArrived.RemoveDynamic(this, &UAstroMissionSubsystem::HandleArrived);
+    }
+    if (UAstroInterstellarSubsystem* Flight = UAstroInterstellarSubsystem::Get(this))
+    {
+        Flight->OnPathApplied.RemoveAll(this);
+        Flight->OnArrived.RemoveAll(this);
+        Flight->Cancel();
     }
     Status = FAstroMissionStatus();
 }
@@ -582,20 +646,16 @@ void UAstroMissionSubsystem::PlaceCamera(UAstroSimulationSubsystem* Sim, const F
     }
 }
 
-void UAstroMissionSubsystem::UpdateEarthshine(const UAstroSimulationSubsystem* Sim, const FAstroVector3d& UpBF, double Altitude, bool bOn)
+bool UAstroMissionSubsystem::EnsureFillLight()
 {
     if (!Earthshine.IsValid())
     {
-        if (!bOn)
-        {
-            return;
-        }
         FActorSpawnParameters Params;
         Params.Name = MakeUniqueObjectName(GetWorld()->GetCurrentLevel(), ADirectionalLight::StaticClass(), TEXT("AstroEarthshine"));
         Earthshine = GetWorld()->SpawnActor<ADirectionalLight>(Params);
         if (!Earthshine.IsValid())
         {
-            return;
+            return false;
         }
         Earthshine->SetMobility(EComponentMobility::Movable);
         UDirectionalLightComponent* L = Earthshine->GetComponent();
@@ -604,6 +664,15 @@ void UAstroMissionSubsystem::UpdateEarthshine(const UAstroSimulationSubsystem* S
         L->SetForwardShadingPriority(0); // below the Sun (priority 1)
         L->SetLightColor(FLinearColor(0.72f, 0.82f, 1.0f));
         L->bAffectsWorld = true;
+    }
+    return true;
+}
+
+void UAstroMissionSubsystem::UpdateEarthshine(const UAstroSimulationSubsystem* Sim, const FAstroVector3d& UpBF, double Altitude, bool bOn)
+{
+    if ((!bOn && !Earthshine.IsValid()) || !EnsureFillLight())
+    {
+        return;
     }
     UDirectionalLightComponent* L = Earthshine->GetComponent();
     if (!bOn)
@@ -621,6 +690,7 @@ void UAstroMissionSubsystem::UpdateEarthshine(const UAstroSimulationSubsystem* S
     const FAstroVector3d SunBF = Def.GetOrientationAt(Sim->GetSimulation().GetSimSeconds()).Transposed() * ToSun.Normalized();
     const double Lit = FMath::Clamp(0.5 + 0.5 * SunBF.Dot(UpBF), 0.0, 1.0);
     const double View = FMath::SmoothStep(2000.0, 60000.0, Altitude) * 0.85;
+    L->SetLightColor(FLinearColor(0.72f, 0.82f, 1.0f));
     L->SetIntensity(static_cast<float>(Lux * 0.3 * Lit * View));
     // The light travels up from the Earth (engine-space direction of the local vertical).
     const FVector Dir = Sim->SimToEngineDirection(BodyFixedDirToSim(Sim, UpBF)).GetSafeNormal();
@@ -633,12 +703,12 @@ double UAstroMissionSubsystem::ExposureWhite(const UAstroSimulationSubsystem* Si
     const FBodyDefinition& Star = Sim->GetRegistry().Get(Sim->GetRegistry().GetStarIndex());
     const double D = (Sim->GetSimulation().GetBodyState(Sim->GetRegistry().GetStarIndex()).Position - Sim->GetRenderOrigin()).Length();
     const double Lux = Star.LuminosityWatts / (4.0 * AstroConstants::Pi * D * D) * 93.0;
-    return 1.2 * FMath::Pow(2.0, FMath::Min(FMath::Log2(FMath::Max(Lux, 1e-3) / 2.5), 23.5));
+    return 1.2 * FMath::Pow(2.0, FMath::Min(FMath::Log2(FMath::Max(Lux, 5.0) / 2.5), 23.5));
 }
 
 void UAstroMissionSubsystem::Tick(float DeltaTime)
 {
-    if (!Status.bActive || !Rocket.IsValid() || !Ship.IsValid())
+    if (!Status.bActive || !Ship.IsValid() || (Status.Phase <= EAstroMissionPhase::Docked && !Rocket.IsValid()))
     {
         return;
     }
@@ -755,6 +825,10 @@ void UAstroMissionSubsystem::Tick(float DeltaTime)
         }
         break;
     case EAstroMissionPhase::Departure:
+        if (const UAstroInterstellarSubsystem* Flight = UAstroInterstellarSubsystem::Get(this); Flight && Flight->IsFlying())
+        {
+            return; // UpdateShipInterstellar
+        }
         UpdateEarthshine(Sim, FAstroVector3d(0, 0, 1), 0.0, false);
         Status.PhaseText = FString::Printf(TEXT("%s en route to %s"), ShipName, *Destination.ToString());
         return; // the travel system flies; the ship rides along (OnPathApplied)
@@ -762,14 +836,20 @@ void UAstroMissionSubsystem::Tick(float DeltaTime)
     {
         // Parked where it arrived; follows the destination along its orbit.
         const int32 Body = Sim->FindBodyIndex(Destination);
+        if (Body == INDEX_NONE)
+        {
+            Abort(); // the system changed under us (Home)
+            return;
+        }
         const FAstroVector3d Pos = Sim->GetSimulation().GetBodyState(Body).Position + ParkedOffset;
         const FVector X = Sim->SimToEngineDirection(ParkedBasis.GetColumn(0)), Z = Sim->SimToEngineDirection(ParkedBasis.GetColumn(2));
         Ship->SetShipTransform(Sim->SimToEnginePosition(Pos), FRotationMatrix::MakeFromXZ(X, Z).ToQuat());
         Ship->SetEngines(0.0f, White);
-        Status.PhaseText = FString::Printf(TEXT("%s in orbit at %s"), ShipName, *Destination.ToString());
+        Status.PhaseText = FString::Printf(TEXT("%s in orbit at %s"), ShipName, *Sim->GetRegistry().Get(Body).DisplayName.ToString());
+        Status.PilotText.Reset();
         if (EventTimer < -8.0)
         {
-            Status.bActive = false; // caption goes; the ship stays until the next mission
+            Status.bIdle = true; // the caption goes; the ship waits for the next destination
         }
         return;
     }
@@ -986,6 +1066,27 @@ void UAstroMissionSubsystem::BeginDeparture()
     {
         Rocket->SetActorHiddenInGame(true); // the capsule stays docked in the ship's port
     }
+    UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
+    if (Sim->FindBodyIndex(Destination) == INDEX_NONE)
+    {
+        UAstroInterstellarSubsystem* Flight = UAstroInterstellarSubsystem::Get(this);
+        Flight->OnPathApplied.RemoveAll(this);
+        Flight->OnArrived.RemoveAll(this);
+        Flight->OnPathApplied.AddUObject(this, &UAstroMissionSubsystem::UpdateShipInterstellar);
+        Flight->OnArrived.AddUObject(this, &UAstroMissionSubsystem::HandleStarArrived);
+        Status.Phase = EAstroMissionPhase::Departure;
+        PhaseSeconds = 0.0;
+        StarEvent = 0;
+        if (!Flight->Begin(Destination))
+        {
+            Abort();
+            return;
+        }
+        SetEvent(FString::Printf(TEXT("Main engines at 1 g. Next stop: %s, %.2f light-years."), *Flight->GetTarget().DisplayName,
+            Flight->GetDistanceMeters() / 9.4607304725808e15));
+        return;
+    }
+    Travel->OnPathApplied.RemoveAll(this);
     Travel->OnPathApplied.AddUObject(this, &UAstroMissionSubsystem::UpdateShipRidingAlong);
     Travel->OnTravelArrived.AddUniqueDynamic(this, &UAstroMissionSubsystem::HandleArrived);
     Status.Phase = EAstroMissionPhase::Departure;
@@ -1017,6 +1118,90 @@ void UAstroMissionSubsystem::UpdateShipRidingAlong()
     Status.PhaseText = FString::Printf(TEXT("%s en route to %s"), ShipName, *Destination.ToString());
     Status.SpeedKmS = Travel ? Travel->GetSpeedMetersPerSecond() / 1000.0 : 0.0;
     Status.PilotText = bPiloted ? TEXT("W / S: main engine throttle (faster / slower cruise)") : FString();
+}
+
+void UAstroMissionSubsystem::SetFillLight(const FVector& Direction, double Lux, const FLinearColor& Colour)
+{
+    if (EnsureFillLight())
+    {
+        UDirectionalLightComponent* L = Earthshine->GetComponent();
+        L->SetLightColor(Colour);
+        L->SetIntensity(static_cast<float>(Lux));
+        Earthshine->SetActorRotation(Direction.Rotation());
+    }
+}
+
+void UAstroMissionSubsystem::UpdateShipInterstellar()
+{
+    UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
+    const UAstroInterstellarSubsystem* Flight = UAstroInterstellarSubsystem::Get(this);
+    AActor* View = ViewActorOf(GetWorld());
+    if (!Ship.IsValid() || !View || !Sim || !Flight)
+    {
+        return;
+    }
+    // The ship points along the flight, turning end over end at the midpoint to brake; the
+    // camera keeps its distance and circles it.
+    const FVector Forward = Sim->SimToEngineDirection(Flight->GetHeading()).GetSafeNormal();
+    const FQuat Course = FRotationMatrix::MakeFromXZ(Forward, FVector::UpVector).ToQuat();
+    const FQuat Attitude = Course * FQuat(FVector::ZAxisVector, FMath::DegreesToRadians(90.0 * (Flight->GetFlip() + 1.0)));
+    const FQuat Q = View->GetActorQuat();
+    Ship->SetActorHiddenInGame(false);
+    Ship->SetShipTransform(View->GetActorLocation() + Q.RotateVector(FVector(1000.0, 0.0, -150.0) * 100.0), Attitude);
+    const double White = ExposureWhite(Sim);
+    Ship->SetEngines(static_cast<float>(Flight->GetEnginePower()), White);
+
+    // Near a star it lights the ship; between them a soft key light from over the shoulder.
+    const FBodyRegistry& Registry = Sim->GetRegistry();
+    const double D = (Sim->GetSimulation().GetBodyState(Registry.GetStarIndex()).Position - Sim->GetRenderOrigin()).Length();
+    const double Lux = Registry.Get(Registry.GetStarIndex()).LuminosityWatts / (4.0 * AstroConstants::Pi * D * D) * 93.0;
+    const double Deep = FMath::Clamp(1.0 - Lux / 5.0, 0.0, 1.0);
+    SetFillLight(Q.RotateVector(FVector(0.62, 0.55, -0.56)), White * (0.12 + 0.95 * Deep), FLinearColor(0.86f, 0.91f, 1.0f));
+
+    // What to look at, as it happens.
+    const Relativity::FTripState& S = Flight->GetState();
+    const double P = S.ProperSeconds / FMath::Max(Flight->GetTotalProperSeconds(), 1.0);
+    static const TCHAR* const Notes[] = {
+        TEXT("Behind you the Sun is already just the brightest star."),
+        TEXT("Look ahead: the stars are drawing together. At this speed their light comes at you from the front, like rain on a windscreen."),
+        TEXT("Stars ahead turn blue and stars behind turn red: their light waves are squeezed and stretched by your speed."),
+        TEXT("Halfway. Odyssey turns around to point its engines forward: braking takes as long as speeding up did."),
+        TEXT("Slowing down: the sky spreads back out to normal."),
+    };
+    const double At[] = { 0.0, S.Beta > 0.3 ? 0.0 : 2.0, S.Beta > 0.72 ? 0.0 : 2.0, 0.485, 0.72 };
+    const bool bGone = Sim->GetRenderOrigin().Length() > 2.0e15 || P > 0.1;
+    if (StarEvent < static_cast<int32>(UE_ARRAY_COUNT(Notes)) && bGone && P >= At[StarEvent] && EventTimer < 1.5)
+    {
+        SetEvent(Notes[StarEvent]);
+        ++StarEvent;
+    }
+    // Don't fall behind on short trips.
+    while (StarEvent < 3 && P >= 0.485) { ++StarEvent; }
+
+    Status.PhaseText = FString::Printf(TEXT("%s bound for %s"), ShipName, *Flight->GetTarget().DisplayName);
+    Status.SpeedKmS = S.Beta * 299792.458;
+    Status.PilotText.Reset(); // the HUD's flight instruments (UAstroHUDWidget::InterstellarText)
+}
+
+void UAstroMissionSubsystem::HandleStarArrived(FName BodyID)
+{
+    UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
+    UAstroInterstellarSubsystem* Flight = UAstroInterstellarSubsystem::Get(this);
+    Flight->OnPathApplied.RemoveAll(this);
+    Flight->OnArrived.RemoveAll(this);
+    SetFillLight(FVector::DownVector, 0.0, FLinearColor::White);
+    if (!Sim || !Ship.IsValid() || Sim->FindBodyIndex(BodyID) == INDEX_NONE)
+    {
+        return;
+    }
+    Destination = BodyID;
+    HandleArrived(BodyID);
+    const FAstroStarSystemInfo& System = Sim->GetSystem();
+    SetEvent(Sim->IsHomeSystem()
+        ? FString::Printf(TEXT("Home. %.1f years have passed on Earth since you left; you have aged %.1f."), Flight->GetTotalCoordinateSeconds() / 3.15576e7, Flight->GetTotalProperSeconds() / 3.15576e7)
+        : FString::Printf(TEXT("%s. You have aged %.1f years; on Earth %.1f have passed. Find the Sun in this sky."), *System.DisplayName,
+            Flight->GetTotalProperSeconds() / 3.15576e7, Flight->GetTotalCoordinateSeconds() / 3.15576e7));
+    EventTimer = 14.0;
 }
 
 void UAstroMissionSubsystem::HandleArrived(FName BodyID)

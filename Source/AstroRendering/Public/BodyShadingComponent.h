@@ -37,6 +37,9 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Astro|Rendering")
     TObjectPtr<USunCoronaComponent> Corona;
 
+    // Colour of a star's light as eyes adapted to it would see it: a black body, half desaturated.
+    static FLinearColor StarlightColour(double TemperatureK);
+
     // Illuminance from the star at this body this frame (lux).
     double GetSunLux() const { return SunLux; }
 

@@ -2,6 +2,7 @@
 #include "AstroSimulationSubsystem.h"
 #include "AstroBodiesSettings.h"
 #include "AstroBody.h"
+#include "AstroStarCatalog.h"
 #include "Engine/DataTable.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -71,6 +72,9 @@ void UAstroSimulationSubsystem::OnWorldBeginPlay(UWorld& InWorld)
     UE_LOG(LogAstroSim, Log, TEXT("Solar system ready: %d bodies, integrated J2000 -> %s in %.1f ms."),
         Registry.Num(), *TimeController->GetSimulatedDateTime().ToString(), (FPlatformTime::Seconds() - StartWall) * 1000.0);
 
+    FAstroStarSystems::Resolve(FAstroStarSystems::Home(), System);
+    HomeRegistry = Registry;
+
     TimeHandle = TimeController->OnSimTimeAdvanced.AddUObject(this, &UAstroSimulationSubsystem::HandleSimTimeAdvanced);
     bReady = true;
     UpdateRenderFrame();
@@ -109,6 +113,78 @@ void UAstroSimulationSubsystem::HandleSimTimeAdvanced(double SimSeconds, double 
     OnSimulationAdvanced.Broadcast(SimSeconds);
 }
 
+FAstroVector3d UAstroSimulationSubsystem::GetObserverPc() const
+{
+    return System.PositionPc + Frame.Origin / FAstroStarCatalog::MetersPerParsec;
+}
+
+bool UAstroSimulationSubsystem::LoadStarSystem(FName SystemID)
+{
+    FAstroStarSystemInfo Next;
+    if (!bReady || !FAstroStarSystems::Resolve(SystemID, Next))
+    {
+        return false;
+    }
+    if (Next.SystemID == System.SystemID)
+    {
+        return true;
+    }
+    FBodyRegistry NextRegistry;
+    const bool bHome = Next.SystemID == FAstroStarSystems::Home();
+    if (bHome)
+    {
+        NextRegistry = HomeRegistry;
+    }
+    else if (FString Error; !FAstroStarSystems::BuildRegistry(Next, NextRegistry, Error))
+    {
+        UE_LOG(LogAstroSim, Error, TEXT("Star system %s: %s"), *SystemID.ToString(), *Error);
+        return false;
+    }
+
+    OnSystemChanging.Broadcast();
+    for (const TWeakObjectPtr<AAstroBody>& Actor : BodyActors)
+    {
+        if (Actor.IsValid()) { Actor->Destroy(); }
+    }
+    BodyActors.Reset();
+    Registry = MoveTemp(NextRegistry);
+    System = Next;
+    ObserverBeta = FAstroVector3d();
+    Origin.SetFixed(FAstroVector3d(0.0, 0.0, 50.0 * AstroConstants::AstronomicalUnit));
+
+    // From J2000 the solar system integrates in well under a second; exoplanets and far-off
+    // centuries are seeded on their conics at the current date.
+    const double Now = TimeController->GetSimulatedEpoch();
+    const bool bSeed = !bHome || FMath::Abs(Now) > 100.0 * AstroConstants::SecondsPerJulianYear;
+    Simulation = FSolarSystemSimulation();
+    Simulation.SetMaxStepsPerAdvance(GetDefault<UAstroBodiesSettings>()->MaxStepsPerFrame);
+    Simulation.Initialize(Registry, Now, FMath::Min(BaseStepSeconds, PlanetStepCap()), bSeed);
+    UpdateRenderFrame();
+    SpawnBodyActors();
+    UE_LOG(LogAstroSim, Display, TEXT("Star system: %s (%d bodies, %.2f ly from the Sun)"), *System.DisplayName, Registry.Num(),
+        System.PositionPc.Length() * FAstroStarCatalog::LightYearsPerParsec);
+    OnSystemChanged.Broadcast();
+    return true;
+}
+
+double UAstroSimulationSubsystem::PlanetStepCap() const
+{
+    // Mercury sets the solar system's step (MaxStepSeconds); other stars have planets with
+    // "years" of a day or two.
+    double Cap = MaxStepSeconds;
+    if (!IsHomeSystem())
+    {
+        for (int32 i = 0; i < Registry.Num(); ++i)
+        {
+            if (Registry.Get(i).BodyType == EAstroBodyType::Planet)
+            {
+                Cap = FMath::Min(Cap, KeplerOrbit::OrbitalPeriod(Registry.Get(i).Elements, Registry.GetOrbitMu(i)) / 200.0);
+            }
+        }
+    }
+    return Cap;
+}
+
 void UAstroSimulationSubsystem::UpdateStepSize()
 {
     // Grow the fixed step in powers of two only as far as the per-second budget
@@ -117,7 +193,7 @@ void UAstroSimulationSubsystem::UpdateStepSize()
     const double Required = SimPerRealSecond / StepsPerRealSecondBudget;
 
     // N-body moons cap the step so their orbits stay resolved.
-    double Cap = MaxStepSeconds;
+    double Cap = PlanetStepCap();
     for (int32 i = 0; i < Registry.Num(); ++i)
     {
         if (Registry.Get(i).BodyType == EAstroBodyType::Moon && Simulation.DoesBodyUseNBody(i))
