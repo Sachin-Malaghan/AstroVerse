@@ -26,3 +26,6 @@ Content/Bodies/Terrain/DEM/
 SourceArt/Models/NASA/
 # Raw star catalogues (Tools/Data/fetch_catalogs.py); the runtime files in Content/Sky are committed.
 SourceArt/Catalogs/
+# The crew: shaped from the engine's MetaHuman geometry, so each machine builds its own (Tools/Editor/build_crew.ps1).
+Content/Crew/
+__pycache__/

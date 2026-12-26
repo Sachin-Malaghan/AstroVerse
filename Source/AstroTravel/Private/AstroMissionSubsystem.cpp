@@ -1,6 +1,7 @@
 // See CLAUDE.md "Missions".
 #include "AstroMissionSubsystem.h"
 #include "AstroGeodesy.h"
+#include "AstroCrewActor.h"
 #include "AstroMissionActors.h"
 #include "AstroLaunchSmokeActor.h"
 #include "AstroInterstellarSubsystem.h"
@@ -41,6 +42,8 @@ namespace
     constexpr double CoastSeconds = 5.0;
     constexpr double RendezvousSeconds = 16.0;
     constexpr double DockedSeconds = 6.0;
+    constexpr double WalkoutSeconds = 13.0;  // the crew walk to the camera before the count (when they are installed)
+    constexpr double SpacewalkSeconds = 9.0; // ... and two of them work outside as the capsule docks
     constexpr double EarthGM = 3.986004418e14;
     constexpr double EarthOmega = 7.2921159e-5;
     constexpr double Stage1Burn = 160.0; // s of full-throttle burn
@@ -387,7 +390,7 @@ bool UAstroMissionSubsystem::ChooseDestination(FName Body)
     }
     if (Status.Phase == EAstroMissionPhase::Docked)
     {
-        PhaseSeconds = FMath::Max(PhaseSeconds, DockedSeconds - 2.0); // a short beat, then main engines
+        PhaseSeconds = FMath::Max(PhaseSeconds, DockedSeconds + EvaSeconds - 2.0); // a short beat, then main engines
     }
     SetEvent(FString::Printf(TEXT("Course set for %s"), *Where));
     return true;
@@ -538,7 +541,12 @@ bool UAstroMissionSubsystem::Launch(FName InDestination, double LatDeg, double L
     Status.Phase = EAstroMissionPhase::Countdown;
     Status.Title = FString::Printf(TEXT("Mission to %s  -  from %s"), *InDestination.ToString(), *SiteName);
     PhaseSeconds = 0.0;
-    MissionTime = -CountdownSeconds;
+    ClearCrew();
+    const bool bCrew = AAstroCrewActor::AssetsPresent();
+    // Only on our own launch complex: around the other pads the elevation data has open water.
+    CountdownLength = CountdownSeconds + (bCrew && Rocket->HasOwnGrounds() ? WalkoutSeconds : 0.0);
+    EvaSeconds = bCrew ? SpacewalkSeconds : 0.0;
+    MissionTime = -CountdownLength;
     RealSinceLiftoff = 0.0;
     NextEvent = 0;
     bStageSeparated = false;
@@ -577,6 +585,7 @@ void UAstroMissionSubsystem::Abort()
     if (Ship.IsValid()) { Ship->Destroy(); }
     if (Smoke.IsValid()) { Smoke->Destroy(); }
     Smoke.Reset();
+    ClearCrew();
     if (Earthshine.IsValid()) { Earthshine->Destroy(); }
     Earthshine.Reset();
     Rocket.Reset();
@@ -766,7 +775,7 @@ void UAstroMissionSubsystem::Tick(float DeltaTime)
     switch (Status.Phase)
     {
     case EAstroMissionPhase::Countdown:
-        MissionTime = -CountdownSeconds + PhaseSeconds;
+        MissionTime = -CountdownLength + PhaseSeconds;
         Status.PhaseText = FString::Printf(TEXT("T-%d"), FMath::CeilToInt(-MissionTime));
         if (bPiloted && !bPilotAscent)
         {
@@ -855,7 +864,7 @@ void UAstroMissionSubsystem::Tick(float DeltaTime)
             Status.PhaseText = FString::Printf(TEXT("Crew aboard %s in Earth orbit - choose a destination"), ShipName);
             Status.PilotText = TEXT("Where to? Pick a destination in the panel (bottom right) and press ENGAGE.");
         }
-        if (PhaseSeconds >= DockedSeconds && !Destination.IsNone())
+        if (PhaseSeconds >= DockedSeconds + EvaSeconds && !Destination.IsNone())
         {
             BeginDeparture();
             return;
@@ -1002,10 +1011,20 @@ void UAstroMissionSubsystem::Tick(float DeltaTime)
     if (Status.Phase == EAstroMissionPhase::Countdown)
     {
         const bool bIgnition = MissionTime > -4.5 && !bPilotAscent;
-        SetShot(bIgnition ? 1 : 0);
+        const bool bWalkout = MissionTime < -CountdownSeconds;
+        SetShot(bWalkout ? 7 : bIgnition ? 1 : 0);
         Cam = bIgnition ? BaseCam : GroundCam;
         Look = SiteUp * (GroundRadius + DeckHeight + (bIgnition ? 5.0 : VehicleHeight * 0.5));
         Shake = bIgnition ? 0.10 * FMath::Clamp(MissionTime + 3.0, 0.0, 3.0) : 0.0;
+        if (bWalkout)
+        {
+            // The crew walk out toward the camera, their rocket behind them.
+            const double Out = CrewWalkFrom + CrewWalkSpeed * PhaseSeconds;
+            const FAstroVector3d Lane = SiteUp.Cross(CameraSide);
+            const double Close = FMath::SmoothStep(0.0, WalkoutSeconds, PhaseSeconds);
+            Cam = SiteUp * (CrewGround() + 1.15) + CameraSide * (Out + FMath::Lerp(8.5, 4.2, Close)) + Lane * FMath::Lerp(2.4, -0.7, Close);
+            Look = SiteUp * (CrewGround() + FMath::Lerp(2.7, 1.75, Close)) + CameraSide * Out - Lane * FMath::Lerp(1.5, 1.0, Close); // right of the caption
+        }
     }
     else if (Status.Phase == EAstroMissionPhase::Ascent)
     {
@@ -1059,12 +1078,23 @@ void UAstroMissionSubsystem::Tick(float DeltaTime)
     }
     else // Docked: close on the port, then pulling back to show the whole station
     {
-        SetShot(5);
-        const double Pull = FMath::SmoothStep(2.0, 16.0, PhaseSeconds);
-        const double A = PhaseSeconds * 0.12;
+        const bool bOutside = PhaseSeconds < EvaSeconds;
+        SetShot(bOutside ? 8 : 5);
+        const double Since = FMath::Max(PhaseSeconds - EvaSeconds, 0.0);
+        const double Pull = FMath::SmoothStep(2.0, 16.0, Since);
+        const double A = Since * 0.12;
         const FAstroVector3d Port = ShipCentre - Axis * AstroRingShipDockOffset();
         Look = Port + (ShipCentre - Axis * -70.0 - Port) * Pull; // the ship's middle is 70 m behind its ring
         Cam = Look + (Side * FMath::Cos(A) + LocalUp * 0.4 + Axis * (FMath::Sin(A) * 0.6 - 0.3)) * FMath::Lerp(60.0 + 90.0 * KCraft, 640.0, Pull);
+        if (bOutside)
+        {
+            // Two of Odyssey's crew at work by the port, the ship and the Earth beyond them.
+            const double Sunward = ChaseAcross.Dot(Side) >= 0.0 ? 1.0 : -1.0;
+            const FAstroVector3d Worker = Port + Axis * 9.0 + Side * (Sunward * 11.0) + LocalUp * 3.0;
+            const double Orbit = 0.35 + 0.035 * PhaseSeconds;
+            Look = Worker + Axis * 1.3 + LocalUp * 0.9;
+            Cam = Look + (Side * (Sunward * FMath::Cos(Orbit)) - Axis * FMath::Sin(Orbit) + LocalUp * 0.22) * 5.2;
+        }
     }
     if (Shake > 0.0)
     {
@@ -1072,6 +1102,7 @@ void UAstroMissionSubsystem::Tick(float DeltaTime)
         Look = Look + LocalUp * (Shake * (FMath::Sin(S * 61.0) * 0.6 + FMath::Sin(S * 37.0) * 0.4)) + Side * (Shake * FMath::Sin(S * 47.0) * 0.7);
     }
     PlaceCamera(Sim, Cam, Look);
+    UpdateCrew(Sim, ShipCentre, Axis, Side * (ChaseAcross.Dot(Side) >= 0.0 ? 1.0 : -1.0), LocalUp, White);
     UpdateEarthshine(Sim, LocalUp, Altitude, true);
     Rocket->SetPadTransform(ToEngine(Sim, SiteUp * GroundRadius), EngineRotation(Sim, SiteUp, SiteNorth, true));
     Rocket->SetPadVisible(Altitude < 60000.0);
@@ -1183,6 +1214,74 @@ void UAstroMissionSubsystem::Tick(float DeltaTime)
 
 }
 
+double UAstroMissionSubsystem::CrewGround() const
+{
+    return GroundRadius + 0.33; // the launch complex's ground, flat out to 200 m
+}
+
+void UAstroMissionSubsystem::ClearCrew()
+{
+    for (const TWeakObjectPtr<AAstroCrewActor>& C : Crew)
+    {
+        if (C.IsValid()) { C->Destroy(); }
+    }
+    Crew.Reset();
+    CrewScene = 0;
+}
+
+void UAstroMissionSubsystem::UpdateCrew(const UAstroSimulationSubsystem* Sim, const FAstroVector3d& ShipCentre, const FAstroVector3d& Axis,
+    const FAstroVector3d& Sunward, const FAstroVector3d& LocalUp, double White)
+{
+    // 1: walking out at the pad, 2: working outside the ship. Built when a scene starts, gone when it ends.
+    const int32 Scene = Status.Phase == EAstroMissionPhase::Countdown && MissionTime < -CountdownSeconds ? 1
+        : Status.Phase == EAstroMissionPhase::Rendezvous || (Status.Phase == EAstroMissionPhase::Docked && PhaseSeconds < EvaSeconds + 20.0) ? 2 : 0;
+    if (Scene != CrewScene)
+    {
+        ClearCrew();
+        CrewScene = Scene;
+        if (EvaSeconds > 0.0)
+        {
+            const int32 Walkers[] = { 0, 1, 2, 3 }, Workers[] = { 2, 3 };
+            for (const int32 Person : Scene == 1 ? TArrayView<const int32>(Walkers) : Scene == 2 ? TArrayView<const int32>(Workers) : TArrayView<const int32>())
+            {
+                if (AAstroCrewActor* A = AAstroCrewActor::Spawn(GetWorld(), Person, Scene == 2))
+                {
+                    A->Play(Scene == 1 ? EAstroCrewAction::Walk : EAstroCrewAction::Drift, 0.41f * Person * (Scene == 1 ? 1.0f : 4.0f), 1.0f);
+                    Crew.Add(A);
+                }
+            }
+        }
+    }
+    const int32 StarIndex = Sim->GetRegistry().GetStarIndex();
+    const FVector ToSun = Sim->SimToEngineDirection((Sim->GetSimulation().GetBodyState(StarIndex).Position - Sim->GetSimulation().GetBodyState(Earth).Position).Normalized());
+    for (int32 i = 0; i < Crew.Num(); ++i)
+    {
+        if (!Crew[i].IsValid())
+        {
+            continue;
+        }
+        if (Scene == 1)
+        {
+            const double Across[] = { 0.45, -0.75, 1.65, -1.95 }, Back[] = { 0.0, 0.35, 0.9, 1.2 };
+            const FAstroVector3d Lane = SiteUp.Cross(CameraSide);
+            const FAstroVector3d Feet = SiteUp * CrewGround() + CameraSide * (CrewWalkFrom + CrewWalkSpeed * PhaseSeconds - Back[i]) + Lane * Across[i];
+            const FVector Up = Sim->SimToEngineDirection(BodyFixedDirToSim(Sim, SiteUp));
+            Crew[i]->Place(ToEngine(Sim, Feet), Sim->SimToEngineDirection(BodyFixedDirToSim(Sim, CameraSide)), Up);
+            Crew[i]->SetSurroundings(Up, ToSun, FLinearColor(0.20f, 0.19f, 0.14f), FLinearColor(0.16f, 0.26f, 0.45f), White);
+        }
+        else
+        {
+            // Adrift on their jets, turning slowly; body axes tilted, since there is no floor here.
+            const double T = GetWorld()->GetTimeSeconds() * 0.25 + i * 2.1;
+            const FAstroVector3d Worker = ShipCentre - Axis * AstroRingShipDockOffset() + Axis * (9.0 + 2.7 * i) + Sunward * (11.0 - 1.4 * i) + LocalUp * (3.0 + 0.7 * i + 0.12 * FMath::Sin(T));
+            const FAstroVector3d Up = (LocalUp + Axis * (i ? -0.35 : 0.22) + Sunward * (0.10 * FMath::Sin(T * 0.7))).Normalized();
+            const FAstroVector3d Facing = Sunward * 0.9 + Axis * ((i ? -0.75 : -0.10) + 0.12 * FMath::Cos(T * 0.8));
+            Crew[i]->Place(ToEngine(Sim, Worker), Sim->SimToEngineDirection(BodyFixedDirToSim(Sim, Facing)), Sim->SimToEngineDirection(BodyFixedDirToSim(Sim, Up)));
+            Crew[i]->SetSurroundings(Sim->SimToEngineDirection(BodyFixedDirToSim(Sim, LocalUp)), ToSun, FLinearColor(0.14f, 0.22f, 0.36f), FLinearColor(0.004f, 0.004f, 0.006f), White);
+        }
+    }
+}
+
 void UAstroMissionSubsystem::SkipTo(double Seconds)
 {
     if (Status.Phase == EAstroMissionPhase::Countdown || Status.Phase == EAstroMissionPhase::Ascent)
@@ -1221,6 +1320,7 @@ void UAstroMissionSubsystem::BeginDeparture()
     }
     if (Rocket.IsValid())
     {
+        ClearCrew();
         Rocket->SetActorHiddenInGame(true); // the capsule stays docked in the ship's port
     }
     UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);

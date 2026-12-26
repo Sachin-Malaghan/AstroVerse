@@ -651,6 +651,7 @@ def build_mission_materials():
 
     # Station window panes: unlit, lit from inside (the actor sets Glow from the exposure).
     m = fresh_material("M_StationLight")
+    m.set_editor_property("used_with_skeletal_mesh", True)
     m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
     m.set_editor_property("two_sided", True)
     g = Graph(m)
@@ -687,6 +688,8 @@ HARDWARE_LOOKS = {
     "Ground": ("Ground", (0.9, 0.9, 0.9)), "Sand": ("Clean", (0.62, 0.53, 0.38)),
     "Dark": ("Metal", (0.13, 0.135, 0.145)), "Metal": ("Metal", (0.55, 0.55, 0.56)), "Copper": ("Metal", (0.62, 0.36, 0.22)),
     "Hot": ("Metal", (0.25, 0.24, 0.24)), "Foil": ("Foil", (0.95, 0.66, 0.26)), "Radiator": ("Radiator", (0.10, 0.10, 0.11)),
+    "FabricWhite": ("Fabric", (0.80, 0.79, 0.76)), "FabricGrey": ("Fabric", (0.24, 0.25, 0.275)), "FabricDark": ("Fabric", (0.055, 0.056, 0.062)),
+    "FabricAccent": ("Fabric", (0.80, 0.22, 0.03)), "Rubber": ("Fabric", (0.035, 0.035, 0.038)),
 }
 
 
@@ -717,6 +720,7 @@ def build_hardware_materials():
     """Vehicle hulls (hardsurface.py): weathered textures, baked occlusion and per-plate tint in the vertex colour."""
     import_hardware_textures()
     m = fresh_material("M_Hardware")
+    m.set_editor_property("used_with_skeletal_mesh", True)   # the crew's suits
     g = Graph(m)
 
     def sample(name, suffix, kind):
@@ -773,6 +777,57 @@ def build_hardware_materials():
     MEL.connect_material_property(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     finish(m)
     log("Built hardware materials")
+
+
+def build_crew_materials():
+    """The crew's skin, eyes, hair and helmet glass (see build_crew_heads.py, build_crew_suits.py)."""
+    def textured(name, suffixes):
+        m = fresh_material(name)
+        g = Graph(m)
+        out = []
+        for param, kind, default in suffixes:
+            out.append(g.node(unreal.MaterialExpressionTextureSampleParameter2D, parameter_name=param, sampler_type=kind,
+                              texture=EAL.load_asset("%s/T_HW_Paint_%s" % (HARDWARE, default))))
+        return m, g, out
+    colour, normal, masks = unreal.MaterialSamplerType.SAMPLERTYPE_COLOR, unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL, unreal.MaterialSamplerType.SAMPLERTYPE_MASKS
+    m, g, (d, n, r) = textured("M_CrewSkin", (("AlbedoTex", colour, "D"), ("NormalTex", normal, "N"), ("MaskTex", masks, "M")))
+    m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_SUBSURFACE_PROFILE)
+    MEL.connect_material_property(d, "RGB", unreal.MaterialProperty.MP_BASE_COLOR)
+    MEL.connect_material_property(n, "RGB", unreal.MaterialProperty.MP_NORMAL)
+    MEL.connect_material_property(r, "R", unreal.MaterialProperty.MP_ROUGHNESS)
+    MEL.connect_material_property(r, "B", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+    MEL.connect_material_property(g.node(unreal.MaterialExpressionConstant, r=0.9), "", unreal.MaterialProperty.MP_OPACITY)
+    MEL.connect_material_property(g.node(unreal.MaterialExpressionConstant, r=0.40), "", unreal.MaterialProperty.MP_SPECULAR)
+    finish(m)
+    m, g, (d,) = textured("M_CrewEye", (("AlbedoTex", colour, "D"),))
+    MEL.connect_material_property(d, "RGB", unreal.MaterialProperty.MP_BASE_COLOR)
+    MEL.connect_material_property(g.node(unreal.MaterialExpressionConstant, r=0.06), "", unreal.MaterialProperty.MP_ROUGHNESS)
+    finish(m)
+    m = fresh_material("M_CrewHair")
+    m.set_editor_property("two_sided", True)
+    g = Graph(m)
+    MEL.connect_material_property(g.vector("Tint", (0.02, 0.013, 0.009, 1)), "", unreal.MaterialProperty.MP_BASE_COLOR)
+    MEL.connect_material_property(g.node(unreal.MaterialExpressionConstant, r=0.5), "", unreal.MaterialProperty.MP_ROUGHNESS)
+    finish(m)
+    # Helmet glass and gold visor: what they mirror (ground, sky, Sun) is computed, since space has no reflection capture.
+    for name, blend, gold in (("M_CrewGlass", unreal.BlendMode.BLEND_ALPHA_COMPOSITE, 0.0), ("M_CrewVisor", unreal.BlendMode.BLEND_OPAQUE, 1.0)):
+        m = fresh_material(name)
+        m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+        m.set_editor_property("blend_mode", blend)
+        m.set_editor_property("used_with_skeletal_mesh", True)
+        g = Graph(m)
+        inputs = {
+            "N": g.node(unreal.MaterialExpressionVertexNormalWS), "V": g.node(unreal.MaterialExpressionCameraVectorWS),
+            "Up": g.vector("Up", (0, 0, 1, 0)), "Sun": g.vector("Sun", (0, 0, 1, 0)), "SunGlint": g.scalar("SunGlint", 0.0),
+            "Ground": g.vector("Ground", (0, 0, 0, 0)), "Sky": g.vector("Sky", (0, 0, 0, 0)), "Gold": g.scalar("Gold", gold),
+        }
+        c = g.custom("Visor.hlsl", list(inputs.keys()), unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+        g.wire(c, inputs)
+        MEL.connect_material_property(g.mask(c, True, True, True, False), "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+        if not gold:
+            MEL.connect_material_property(g.mask(c, False, False, False, True), "", unreal.MaterialProperty.MP_OPACITY)
+        finish(m)
+    log("Built crew materials")
 
 
 def build_galaxy_materials():
@@ -928,7 +983,7 @@ def import_audio():
     log("Imported audio")
 
 
-# ASTRO_SETUP=tables,textures,materials,hardware,audio,level,vehicles runs only those parts (default: all).
+# ASTRO_SETUP=tables,textures,materials,hardware,crew,audio,level,vehicles runs only those parts (default: all).
 _ONLY = {p.strip() for p in os.environ.get("ASTRO_SETUP", "").split(",") if p.strip()}
 
 
@@ -956,6 +1011,11 @@ if wanted("materials"):
     build_instances(surface, sun, rings, star_field)
 if wanted("hardware"):
     build_hardware_materials()
+if wanted("hardware") or wanted("crew"):
+    build_crew_materials()
+if wanted("crew"):
+    # People and suits, when they have been built on this machine (Tools/Editor/build_crew.ps1).
+    exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "import_crew.py"), encoding="utf-8").read())
 if wanted("audio"):
     import_audio()
 if wanted("level"):

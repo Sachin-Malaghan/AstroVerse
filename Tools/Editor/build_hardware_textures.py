@@ -1,7 +1,7 @@
 # Weathered hull textures for the vehicles, generated with numpy (tileable, 1 repeat = 5 m):
 #   "<Blender>\5.1\python\bin\python.exe" Tools/Editor/build_hardware_textures.py
 # T_HW_<Set>_D albedo (tinted per material), _N normal (OpenGL, green up), _M R roughness, G metallic, B cavity.
-# Sets: Paint (chipped, streaked, fine panel lines and fasteners), Clean (new paint), Metal, Foil, Radiator.
+# Sets: Paint (chipped, streaked, fine panel lines and fasteners), Clean (new paint), Ground, Fabric (0.25 m), Metal, Foil, Radiator.
 # Output SourceArt/Textures/Hardware/. See CLAUDE.md "Vehicles".
 import os
 import struct
@@ -153,6 +153,26 @@ def ground():
     png("T_HW_Ground_M", np.stack([np.full((n, n), .93), np.zeros((n, n)), 1 - .35 * grass * (1 - blade)], -1))
 
 
+def fabric():
+    """Woven suit cloth: a 2/1 twill with ripstop lines, slubs and a little dirt (1 repeat = 0.25 m)."""
+    n = 1024
+    y, x = np.mgrid[0:n, 0:n]
+    c = 128                                      # threads per repeat
+    u, v = x * c / n, y * c / n
+    i, j = np.floor(u).astype(int), np.floor(v).astype(int)
+    over = ((i + j) % 3) != 0                    # warp on top
+    warp, weft = np.sqrt(np.clip(1 - (2 * (u % 1) - 1) ** 2, 0, 1)), np.sqrt(np.clip(1 - (2 * (v % 1) - 1) ** 2, 0, 1))
+    g = np.random.default_rng(71)
+    tone = np.where(over, g.random(c)[i % c], g.random(c)[j % c])
+    h = np.where(over, warp, weft * .85)
+    rip = np.maximum(((i % 16) < 2), ((j % 16) < 2)).astype(float)
+    big = noise(n, 3, 3, 5, 72)
+    val = .80 + .10 * (tone - .5) + .10 * (h - .6) + .018 * rip - .10 * step(.55, .8, big)
+    png("T_HW_Fabric_D", np.stack([val, val, val * (.995 - .02 * step(.5, .8, big))], -1))
+    png("T_HW_Fabric_N", normal(h * .9 + rip * .22 + (noise(n, 24, 24, 4, 73) - .5) * 3.0, 1.0))
+    png("T_HW_Fabric_M", np.stack([np.clip(.86 - .08 * rip + .08 * (big - .5), 0, 1), np.zeros((n, n)), .75 + .25 * h], -1))
+
+
 def metal():
     n = 2048
     line, dots, val = layout(n, 9, n // 6)
@@ -197,8 +217,8 @@ def radiator():
 if __name__ == "__main__":
     from concurrent.futures import ProcessPoolExecutor
     os.makedirs(OUT, exist_ok=True)
-    with ProcessPoolExecutor(6) as pool:
-        for job in [pool.submit(f) for f in (paint, clean, ground, metal, foil, radiator)]:
+    with ProcessPoolExecutor(7) as pool:
+        for job in [pool.submit(f) for f in (paint, clean, ground, fabric, metal, foil, radiator)]:
             job.result()
     for f in sorted(os.listdir(OUT)):
         print("%-24s %.1f MB" % (f, os.path.getsize(os.path.join(OUT, f)) / 1e6))

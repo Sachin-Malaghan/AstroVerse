@@ -4,6 +4,7 @@
 #include "AstroInputActions.h"
 #include "AstroPlayerController.h"
 #include "AstroSimulationSubsystem.h"
+#include "AstroCrewActor.h"
 #include "AstroTravelSubsystem.h"
 #include "AstroScaleDomainSubsystem.h"
 #include "EnhancedInputComponent.h"
@@ -540,6 +541,10 @@ void AAstroPawnBase::Tick(float DeltaSeconds)
         ZoomSteps = 0.0f; // on foot the wheel does nothing (use Z / X to look closer)
         ApplyFaceTarget(Sim, DeltaSeconds);
         TickWalking(Sim, DeltaSeconds);
+        if (UAstroCrewSubsystem* Crew = UAstroCrewSubsystem::Get(this); Crew && ReferenceBody != INDEX_NONE)
+        {
+            Crew->Accompany(Sim, ReferenceBody, GetActorLocation(), GetActorForwardVector());
+        }
     }
     else
     {

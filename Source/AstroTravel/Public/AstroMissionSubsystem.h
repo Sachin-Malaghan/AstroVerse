@@ -119,6 +119,17 @@ private:
     void SetShot(int32 InShot);
     int32 Shot = 0;
     void UpdateShipRidingAlong();
+    // The crew on camera (AstroCrewActor.h): the walkout before the count, the spacewalk at docking.
+    void UpdateCrew(const UAstroSimulationSubsystem* Sim, const FAstroVector3d& ShipCentre, const FAstroVector3d& Axis,
+        const FAstroVector3d& Sunward, const FAstroVector3d& LocalUp, double White);
+    double CrewGround() const; // radius of the ground they walk on
+    void ClearCrew();
+    TArray<TWeakObjectPtr<class AAstroCrewActor>> Crew;
+    int32 CrewScene = 0;
+    double CountdownLength = 10.0;
+    double EvaSeconds = 0.0;
+    static constexpr double CrewWalkFrom = 160.0; // m from the rocket
+    static constexpr double CrewWalkSpeed = 1.15; // m/s, matches the walk cycle
     UFUNCTION() void HandleArrived(FName BodyID);
 
     TWeakObjectPtr<AAstroRocketActor> Rocket;

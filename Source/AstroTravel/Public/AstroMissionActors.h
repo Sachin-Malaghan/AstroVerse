@@ -42,6 +42,7 @@ public:
 
     // Launch tower on the platform: which way it stands from the rocket (rad, clockwise from north).
     bool HasLaunchTower() const { return bLaunchTower; }
+    bool HasOwnGrounds() const { return bOwnGrounds; }
     double GetTowerAzimuth() const { return TowerAzimuth; }
 
     void SetRocketTransform(const FVector& Base, const FQuat& Rotation);

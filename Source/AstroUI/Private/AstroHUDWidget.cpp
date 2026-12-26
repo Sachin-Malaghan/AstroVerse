@@ -216,6 +216,7 @@ void UAstroHUDWidget::Build()
     AddToggle(OptionRow, TEXT("Orbits"), TEXT("astro.UI.Orbits"));
     AddToggle(OptionRow, TEXT("Labels"), TEXT("astro.UI.Labels"));
     AddToggle(OptionRow, TEXT("Belts"), TEXT("astro.UI.Belts"));
+    AddToggle(OptionRow, TEXT("Crew"), TEXT("astro.UI.Crew"));
     AddToggle(OptionRow, TEXT("Star names"), TEXT("astro.UI.StarNames"));
     AddToggle(OptionRow, TEXT("Constellations"), TEXT("astro.UI.Constellations"));
     AddToggle(OptionRow, TEXT("Milky Way"), TEXT("astro.Sky.MilkyWay"));

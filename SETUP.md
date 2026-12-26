@@ -56,6 +56,8 @@ python Tools\Data\fetch_dems.py
 | `Content/Bodies/Terrain/DEM/` (real elevation, ~900 MB) | `python Tools/Data/fetch_dems.py` |
 | `SourceArt/Models/NASA/` (raw NASA 3D models, ~49 MB download) | `python Tools/Data/fetch_models.py` - only needed to rebuild the launch vehicles; the processed vehicles and their Unreal assets are committed |
 
+| `Content/Crew/` (the four crew members and their suits) | `powershell -ExecutionPolicy Bypass -File Tools\Editor\build_crew.ps1` (about 6 minutes; needs Blender and the engine's MetaHuman plugins). Without it the app runs, just without people |
+
 The generated Unreal assets (data tables, materials, the level) *are* committed (LFS). If you change the CSV data tables or `Tools/Editor/shaders/*.hlsl`, rebuild them:
 
 ```

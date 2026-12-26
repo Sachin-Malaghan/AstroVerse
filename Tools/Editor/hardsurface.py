@@ -26,6 +26,8 @@ LOOKS = {
     "Shell": ("Clean", (0.82, 0.82, 0.81)), "ShellGrey": ("Clean", (0.42, 0.43, 0.45)), "ShellBlack": ("Clean", (0.03, 0.031, 0.034)),
     "ShellOrange": ("Clean", (0.80, 0.22, 0.03)), "Concrete": ("Clean", (0.40, 0.385, 0.355)), "Red": ("Paint", (0.42, 0.07, 0.04)), "Leaf": ("Ground", (0.62, 0.72, 0.5)),
     "Ground": ("Ground", (0.9, 0.9, 0.9)), "Sand": ("Clean", (0.62, 0.53, 0.38)),
+    "FabricWhite": ("Fabric", (0.80, 0.79, 0.76)), "FabricGrey": ("Fabric", (0.24, 0.25, 0.275)), "FabricDark": ("Fabric", (0.055, 0.056, 0.062)),
+    "FabricAccent": ("Fabric", (0.80, 0.22, 0.03)), "Rubber": ("Fabric", (0.035, 0.035, 0.038)),
     "Window": (None, (1.0, 0.8, 0.55)), "Hot": ("Metal", (0.25, 0.24, 0.24)),
 }
 
@@ -322,7 +324,7 @@ class Kit:
             self.face([S(u - p.y, v + p.x, raise_m) if along else S(u + p.x, v + p.y, raise_m) for p in q], [(p.x / TILE, p.y / TILE) for p in q], mat, 0.5)
 
     # ---- finish
-    def build(self, sharp_deg=32.0, ao=True, ao_distance=6.0, samples=24):
+    def build(self, sharp_deg=32.0, ao=True, ao_distance=6.0, samples=24, merge=0.002):
         me = bpy.data.meshes.new(self.name)
         me.from_pydata(self.v, [], self.f)
         uvl = me.uv_layers.new(name="UVMap")
@@ -336,7 +338,7 @@ class Kit:
         bpy.context.scene.collection.objects.link(o)
         bm = bmesh.new()
         bm.from_mesh(me)
-        bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=0.002)
+        bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=merge)
         bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 4])
         bm.to_mesh(me)
         bm.free()
