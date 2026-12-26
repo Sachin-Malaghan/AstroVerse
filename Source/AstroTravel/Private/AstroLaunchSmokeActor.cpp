@@ -73,14 +73,14 @@ void AAstroLaunchSmokeActor::EmitGround(float DeltaSeconds, float Power)
     {
         GroundDebt -= 1.0;
         // The flame trench throws most of it out two ways; the rest spreads all round.
-        const bool bTrench = Random.FRand() < 0.62f;
+        const bool bTrench = Random.FRand() < 0.86f;
         const double Side = Random.FRand() < 0.5f ? -1.0 : 1.0;
-        const double Angle = bTrench ? (Side > 0 ? 0.0 : UE_PI) + Random.FRandRange(-0.4f, 0.4f) : Random.FRand() * UE_TWO_PI;
+        const double Angle = bTrench ? (Side > 0 ? 0.0 : UE_PI) + Random.FRandRange(-0.28f, 0.28f) : Random.FRand() * UE_TWO_PI;
         const FAstroVector3d Out = North * FMath::Cos(Angle) + East * FMath::Sin(Angle);
         FPuff P;
         P.bGround = true;
         P.Position = Pad + Out * Random.FRandRange(8.0f, 26.0f) + Up * Random.FRandRange(2.0f, 9.0f);
-        P.Velocity = Out * (Random.FRandRange(14.0f, 36.0f) * (bTrench ? 1.2 : 0.55)) + Up * Random.FRandRange(1.5f, 7.0f);
+        P.Velocity = Out * (Random.FRandRange(14.0f, 36.0f) * (bTrench ? 1.5 : 0.4)) + Up * Random.FRandRange(1.5f, 7.0f);
         P.Size = Random.FRandRange(9.0f, 16.0f);
         P.EndSize = Random.FRandRange(55.0f, 95.0f);
         P.Life = Random.FRandRange(12.0f, 20.0f);

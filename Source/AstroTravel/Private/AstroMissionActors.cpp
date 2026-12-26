@@ -3,6 +3,8 @@
 #include "AstroVehicleData.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/SpotLightComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Engine/World.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ConstructorHelpers.h"
@@ -84,6 +86,52 @@ namespace
         UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(Base, Owner);
         C->SetMaterial(0, MID);
         return MID;
+    }
+}
+
+// ---------------------------------------------------------------------------- plumes
+
+namespace
+{
+    // Raymarched exhaust (Plume.hlsl) in a box behind the nozzle; Axis = local +Z toward the nozzle.
+    struct FVolumePlume { double RadiusM; double LengthM; double Spread; float Diamonds; float Rough; FLinearColor Core; FLinearColor Outer; };
+
+    UMaterialInstanceDynamic* MakeVolumeMID(AActor* Owner, UStaticMeshComponent* C)
+    {
+        UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Rendering/Materials/M_Plume.M_Plume"));
+        UMaterialInstanceDynamic* MID = Base ? UMaterialInstanceDynamic::Create(Base, Owner) : nullptr;
+        if (MID) { C->SetMaterial(0, MID); }
+        return MID;
+    }
+
+    // Exit and Forward (out of the nozzle, back toward the vehicle) in the parent's frame, metres.
+    void SetVolumePlume(UStaticMeshComponent* C, UMaterialInstanceDynamic* MID, const FVector& ExitM, const FQuat& Rotation, const FVolumePlume& P)
+    {
+        const double X = P.LengthM / P.RadiusM;
+        const double Width = 2.0 * FMath::Min(1.75 * (1.0 + P.Spread * X * 0.75), X);
+        C->SetRelativeLocationAndRotation((ExitM - Rotation.GetAxisZ() * (P.LengthM * 0.5)) * 100.0, Rotation);
+        C->SetRelativeScale3D(FVector(Width * P.RadiusM, Width * P.RadiusM, P.LengthM));
+        if (MID)
+        {
+            MID->SetVectorParameterValue(TEXT("Size"), FLinearColor(Width, Width, X));
+            MID->SetScalarParameterValue(TEXT("Spread"), P.Spread);
+            MID->SetScalarParameterValue(TEXT("Diamonds"), P.Diamonds);
+            MID->SetScalarParameterValue(TEXT("Rough"), P.Rough);
+            MID->SetVectorParameterValue(TEXT("Core"), P.Core);
+            MID->SetVectorParameterValue(TEXT("Outer"), P.Outer);
+            MID->SetScalarParameterValue(TEXT("Seconds"), static_cast<float>(FMath::Fmod(C->GetWorld()->GetRealTimeSeconds(), 300.0)));
+        }
+    }
+
+    UPointLightComponent* MakeFlameLight(AActor* Owner, USceneComponent* Parent)
+    {
+        UPointLightComponent* L = NewObject<UPointLightComponent>(Owner);
+        L->SetupAttachment(Parent);
+        L->SetIntensityUnits(ELightUnits::Candelas);
+        L->SetCastShadows(false);
+        L->SetVisibility(false);
+        L->RegisterComponent();
+        return L;
     }
 }
 
@@ -186,6 +234,8 @@ bool AAstroRocketActor::BuildVehicle(FName Vehicle)
     }
     CraftCentreM = Craft.IsValid ? Craft.GetCenter() / 100.0 : FVector(0, 0, Row->HeightM * 0.8);
 
+    CraftSizeM = Craft.IsValid ? Craft.GetSize().GetMax() / 100.0 : 40.0;
+
     const FShapes S = LoadShapes();
     for (const FAstroVehicleEngineRow* E : FAstroVehicleCatalog::Engines(Vehicle))
     {
@@ -193,7 +243,7 @@ bool AAstroRocketActor::BuildVehicle(FName Vehicle)
         for (int32 i = 0; i < Groups.Num() && G == INDEX_NONE; ++i)
         {
             // The engine's group; with split groups (left / right boosters) the one on its side.
-            if (Groups[i].Name == E->Group && (Groups[i].PushMS.IsNearlyZero() || FVector::DotProduct(Groups[i].PushMS, E->ExitM) > 0.0))
+            if (Groups[i].Name == E->Group && (Groups[i].PushMS.Size2D() < 0.01 || FVector::DotProduct(Groups[i].PushMS * FVector(1, 1, 0), E->ExitM) > 0.0))
             {
                 G = i;
             }
@@ -202,26 +252,49 @@ bool AAstroRocketActor::BuildVehicle(FName Vehicle)
         {
             continue;
         }
-        FPlume P;
-        P.Group = G;
-        P.Kind = static_cast<uint8>(E->Kind);
-        P.Start = E->BurnStartS;
-        P.End = E->BurnEndS;
-        P.RadiusM = E->ExitRadiusM;
-        P.ExitM = E->ExitM;
-        P.Outer = NewPart(Groups[G].Root, S.Cone, E->ExitM, FVector::OneVector);
-        P.Core = NewPart(Groups[G].Root, S.Cone, E->ExitM, FVector::OneVector);
-        for (UStaticMeshComponent* C : { P.Outer.Get(), P.Core.Get() })
+        // Engines burning together share one flame: a cluster, with a bright core at each nozzle.
+        FPlume* P = Plumes.FindByPredicate([&](const FPlume& O)
+            { return O.Group == G && O.Kind == static_cast<uint8>(E->Kind) && O.Start == E->BurnStartS && O.End == E->BurnEndS; });
+        if (!P)
         {
-            C->SetCastShadow(false);
-            C->SetVisibility(false);
+            P = &Plumes.AddDefaulted_GetRef();
+            P->Group = G;
+            P->Kind = static_cast<uint8>(E->Kind);
+            P->Start = E->BurnStartS;
+            P->End = E->BurnEndS;
+            P->Outer = NewPart(Groups[G].Root, S.Cube, E->ExitM, FVector::OneVector);
+            P->Outer->SetCastShadow(false);
+            P->Outer->SetVisibility(false);
+            P->OuterMID = MakeVolumeMID(this, P->Outer);
+            Keep.Add(P->OuterMID);
         }
-        P.OuterMID = MakePlumeMID(this, P.Outer);
-        P.CoreMID = MakePlumeMID(this, P.Core);
-        Keep.Add(P.OuterMID);
-        Keep.Add(P.CoreMID);
-        Plumes.Add(P);
+        FNozzle N;
+        N.ExitM = E->ExitM;
+        N.RadiusM = E->ExitRadiusM;
+        N.Core = NewPart(Groups[G].Root, S.Cone, E->ExitM, FVector::OneVector);
+        N.Core->SetCastShadow(false);
+        N.Core->SetVisibility(false);
+        N.MID = MakePlumeMID(this, N.Core);
+        Keep.Add(N.MID);
+        P->Nozzles.Add(N);
     }
+    for (FPlume& P : Plumes)
+    {
+        FVector Sum = FVector::ZeroVector;
+        double Area = 0.0;
+        for (const FNozzle& N : P.Nozzles)
+        {
+            Sum += N.ExitM;
+            Area += N.RadiusM * N.RadiusM;
+        }
+        P.ExitM = Sum / P.Nozzles.Num();
+        P.AreaM2 = Area;
+        for (const FNozzle& N : P.Nozzles)
+        {
+            P.RadiusM = FMath::Max(P.RadiusM, FVector::Dist(N.ExitM, P.ExitM) * 0.9 + N.RadiusM);
+        }
+    }
+    FlameLight = MakeFlameLight(this, Root);
 
     // Pad: the vehicle's platform mesh, or our generic deck, pedestal and tower.
     UStaticMesh* PadMesh = Row->PadMesh.IsEmpty() ? nullptr : LoadObject<UStaticMesh>(nullptr, *Row->PadMesh);
@@ -230,6 +303,7 @@ bool AAstroRocketActor::BuildVehicle(FName Vehicle)
     if (PadMesh)
     {
         NewPart(PadRoot, PadMesh, FVector::ZeroVector, FVector::OneVector, FRotator(0, Row->PadYawDeg, 0));
+        bOwnGrounds = PadMesh->GetBoundingBox().GetExtent().X > 9000.0; // a whole launch complex, not just a platform
     }
     else
     {
@@ -251,7 +325,7 @@ bool AAstroRocketActor::GetTrail(double MissionTime, double& OutSizeM, float& Ou
             continue;
         }
         // Solids leave a thick white trail; kerosene a thinner, sootier one.
-        const double A = P.RadiusM * P.RadiusM * (Kind == EAstroPlumeKind::Solid ? 1.0 : 0.35);
+        const double A = P.AreaM2 * (Kind == EAstroPlumeKind::Solid ? 1.0 : 0.35);
         Area += A;
         Whiteness += A * (Kind == EAstroPlumeKind::Solid ? 1.0 : 0.45);
     }
@@ -274,7 +348,7 @@ void AAstroRocketActor::BuildApron()
     Add(S.Cylinder, FVector(0, 0, -9.6), FVector(270.0, 270.0, 17.0), Road);
     Add(S.Cube, FVector(0, 0, 0.06), FVector(26.0, 150.0, 0.1), FLinearColor(0.12f, 0.11f, 0.1f)); // scorched flame path
     Add(S.Cube, FVector(320.0, 0, -9.7), FVector(420.0, 40.0, 17.0), Road);
-    for (int32 k = 0; k < 4; ++k)
+    for (int32 k = 0; k < 4 && !bOwnGrounds; ++k)
     {
         const double A = k * UE_HALF_PI + UE_PI / 4.0;
         Add(S.Cylinder, FVector(FMath::Cos(A) * 96.0, FMath::Sin(A) * 96.0, 70.0), FVector(1.1, 1.1, 140.0), Mast); // lightning masts
@@ -343,7 +417,7 @@ void AAstroRocketActor::RestorePlumes()
     {
         const bool bShow = P.bOn && Groups[P.Group].Root->IsVisible();
         P.Outer->SetVisibility(bShow);
-        P.Core->SetVisibility(bShow);
+        for (const FNozzle& N : P.Nozzles) { N.Core->SetVisibility(bShow); }
     }
 }
 
@@ -357,25 +431,55 @@ void AAstroRocketActor::ApplyPlume(FPlume& P, float Power, float VacuumFraction,
     const bool bOn = Power > 0.01f && !Groups[P.Group].bSeparated;
     P.bOn = bOn;
     P.Outer->SetVisibility(bOn);
-    P.Core->SetVisibility(bOn);
+    for (const FNozzle& N : P.Nozzles) { N.Core->SetVisibility(bOn); }
     if (!bOn)
     {
         return;
     }
     const FPlumeLook L = LookOf(static_cast<EAstroPlumeKind>(P.Kind));
-    // In thin air the plume balloons outward and dims per area.
-    const float Spread = 1.0f + 2.5f * VacuumFraction;
-    const double Len = P.RadiusM * L.Length * (1.0 + 0.6 * VacuumFraction) * FMath::Lerp(0.6, 1.0, static_cast<double>(Power));
-    const double Wid = P.RadiusM * L.Width * Spread;
-    // Cone apex (+Z, local 50) at the nozzle exit, widening away from the vehicle.
-    P.Outer->SetRelativeLocation((P.ExitM - FVector(0, 0, Len * 0.5)) * 100.0);
-    P.Outer->SetRelativeScale3D(FVector(Wid, Wid, Len));
-    const double CoreLen = Len * 0.3, CoreWid = P.RadiusM * 1.6;
-    P.Core->SetRelativeLocation((P.ExitM - FVector(0, 0, CoreLen * 0.5)) * 100.0);
-    P.Core->SetRelativeScale3D(FVector(CoreWid, CoreWid, CoreLen));
     const float W = static_cast<float>(ExposureWhite) * Power;
-    if (P.OuterMID) { P.OuterMID->SetVectorParameterValue(TEXT("Glow"), L.Outer * (L.OuterGain * W / Spread)); }
-    if (P.CoreMID) { P.CoreMID->SetVectorParameterValue(TEXT("Glow"), L.Core * (L.CoreGain * W)); }
+    // Sea level: a column held together by the air, with shock diamonds. Thin air: it balloons out
+    // and fades until only the nozzle and a faint wide fan are left.
+    const float V = FMath::Clamp(VacuumFraction, 0.0f, 1.0f);
+    const bool bClean = static_cast<EAstroPlumeKind>(P.Kind) == EAstroPlumeKind::Hydrolox;
+    FVolumePlume F;
+    F.RadiusM = P.RadiusM;
+    F.LengthM = P.RadiusM * L.Length * FMath::Lerp(0.55f, 1.0f, Power) * (1.0f + 0.5f * V);
+    F.Spread = FMath::Lerp(bClean ? 0.015f : 0.045f, 0.55f, V * V);
+    F.Diamonds = (1.0f - V) * (bClean ? 1.0f : 0.35f);
+    F.Rough = bClean ? 0.35f : FMath::Lerp(1.0f, 0.4f, V);
+    F.Core = L.Core * (L.CoreGain * W * 0.55f);
+    F.Outer = L.Outer * (L.OuterGain * W * FMath::Lerp(0.55f, bClean ? 1.1f : 0.30f, V));
+    SetVolumePlume(P.Outer, P.OuterMID, P.ExitM, FQuat::Identity, F);
+    for (const FNozzle& N : P.Nozzles)
+    {
+        const double CoreLen = N.RadiusM * (bClean ? 5.0 : 9.0), CoreWid = N.RadiusM * 1.9;
+        N.Core->SetRelativeLocation((N.ExitM - FVector(0, 0, CoreLen * 0.5)) * 100.0);
+        N.Core->SetRelativeScale3D(FVector(CoreWid, CoreWid, CoreLen));
+        if (N.MID) { N.MID->SetVectorParameterValue(TEXT("Glow"), L.Core * (L.CoreGain * W * 0.7f)); }
+    }
+    // The flame lights the pad, the smoke's surroundings and the vehicle's tail.
+    if (bClean) { return; }
+    const double Strength = P.AreaM2 * L.OuterGain * Power * (1.0 - 0.8 * V);
+    if (Strength > FlameStrength)
+    {
+        FlameStrength = Strength;
+        FlameAtM = P.ExitM - FVector(0, 0, P.RadiusM * 5.0);
+    }
+}
+
+void AAstroRocketActor::FinishThrust(double ExposureWhite)
+{
+    if (FlameLight)
+    {
+        FlameLight->SetVisibility(FlameStrength > 0.0);
+        const float Flicker = 0.92f + 0.08f * FMath::Sin(GetWorld()->GetRealTimeSeconds() * 47.0f) * FMath::Sin(GetWorld()->GetRealTimeSeconds() * 31.0f);
+        FlameLight->SetRelativeLocation(FlameAtM * 100.0);
+        FlameLight->SetLightColor(FLinearColor(1.0f, 0.62f, 0.32f));
+        FlameLight->SetAttenuationRadius(30000.0f);
+        FlameLight->SetIntensity(static_cast<float>(FMath::Min(FlameStrength, 24.0) * 22.0 * ExposureWhite * Flicker));
+    }
+    FlameStrength = 0.0;
 }
 
 void AAstroRocketActor::SetThrust(double MissionTime, float Throttle, float VacuumFraction, double ExposureWhite)
@@ -385,6 +489,7 @@ void AAstroRocketActor::SetThrust(double MissionTime, float Throttle, float Vacu
         const bool bBurning = MissionTime >= P.Start && MissionTime < P.End;
         ApplyPlume(P, bBurning ? Throttle : 0.0f, VacuumFraction, ExposureWhite);
     }
+    FinishThrust(ExposureWhite);
 }
 
 void AAstroRocketActor::SetThrustByStage(float Stage1Power, float Stage2Power, float VacuumFraction, double ExposureWhite)
@@ -394,6 +499,7 @@ void AAstroRocketActor::SetThrustByStage(float Stage1Power, float Stage2Power, f
     {
         ApplyPlume(P, First < 0.0 || P.Start < First ? Stage1Power : Stage2Power, VacuumFraction, ExposureWhite);
     }
+    FinishThrust(ExposureWhite);
 }
 
 void AAstroRocketActor::SetPadTransform(const FVector& Base, const FQuat& Rotation)
@@ -494,47 +600,53 @@ AAstroRingShipActor::AAstroRingShipActor()
         W->SetCastShadow(false);
     }
 
-    // Four main engines (exits at x = -274): plumes along -X.
-    for (int32 k = 0; k < 4; ++k)
+    // Inside faces of the three engine bells: they glow with thrust.
+    HotMesh = MeshPart(Root, TEXT("Hot"), TEXT("/Game/Vehicles/Odyssey/Hot/SM_Hot.SM_Hot"));
+    for (int32 k = 0; k < 3; ++k)
     {
-        const FVector At(-274.0, k < 2 ? -7.0 : 7.0, k % 2 ? -7.0 : 7.0);
-        UStaticMeshComponent* P = MakePart(this, Root, *FString::Printf(TEXT("ShipPlume%d"), k), S.Cone,
-            At + FVector(-35.0, 0, 0), FVector(12.0, 12.0, 70.0), FRotator(-90, 0, 0));
+        const double A = k * UE_TWO_PI / 3.0;
+        UStaticMeshComponent* P = MakePart(this, Root, *FString::Printf(TEXT("ShipPlume%d"), k), S.Cube,
+            FVector(EngineExitX, FMath::Sin(A) * EngineRadius, FMath::Cos(A) * EngineRadius), FVector::OneVector, FRotator::ZeroRotator);
         P->SetCastShadow(false);
         P->SetVisibility(false);
         EnginePlumes.Add(P);
     }
 
-    // Navigation lights: red / green on the solar wing tips (port / starboard), white on the
-    // other two; white double-flash strobes fore and aft and around the ring; a green docking
-    // target ring around the front port.
-    const double Tip = 104.0 / UE_SQRT_2;
-    AddNavLight(Root, TEXT("NavRed"), FVector(-90, -Tip, Tip), 5.0f, FLinearColor(1.0f, 0.08f, 0.05f), 1.8f, 0, 0.0f);
-    AddNavLight(Root, TEXT("NavGreen"), FVector(-90, Tip, Tip), 5.0f, FLinearColor(0.1f, 1.0f, 0.2f), 1.8f, 0, 0.0f);
-    AddNavLight(Root, TEXT("NavWhite1"), FVector(-90, -Tip, -Tip), 5.0f, FLinearColor(1.0f, 1.0f, 1.0f), 1.5f, 0, 0.0f);
-    AddNavLight(Root, TEXT("NavWhite2"), FVector(-90, Tip, -Tip), 5.0f, FLinearColor(1.0f, 1.0f, 1.0f), 1.5f, 0, 0.0f);
-    AddNavLight(Root, TEXT("StrobeFore"), FVector(106, 0, 10.5), 4.0f, FLinearColor(0.9f, 0.95f, 1.0f), 8.0f, 1, 0.0f);
-    AddNavLight(Root, TEXT("StrobeAft"), FVector(-252, 0, 14.0), 4.0f, FLinearColor(0.9f, 0.95f, 1.0f), 8.0f, 1, 0.5f);
+    // Navigation lights: red to port, green to starboard and white on the radiator tips; white
+    // double-flash strobes fore, aft and round the ring; a green docking ring round the front port.
+    const double Tip = 86.5;
+    auto Around = [](double X, double Radius, double Angle) { return FVector(X, FMath::Sin(Angle) * Radius, FMath::Cos(Angle) * Radius); };
     for (int32 k = 0; k < 6; ++k)
     {
-        const double A = k * UE_TWO_PI / 6.0 + UE_PI / 6.0;
-        AddNavLight(RingRoot, *FString::Printf(TEXT("RingStrobe%d"), k), FVector(0, FMath::Cos(A), FMath::Sin(A)) * (RingRadius + 0.8),
-            3.5f, FLinearColor(0.9f, 0.95f, 1.0f), 6.0f, 1, 0.12f * k);
+        const FVector At = Around(-258.0, Tip, k * UE_PI / 3.0 + UE_PI / 6.0);
+        const FLinearColor C = At.Y < -80.0 ? FLinearColor(1.0f, 0.08f, 0.05f) : At.Y > 80.0 ? FLinearColor(0.1f, 1.0f, 0.2f) : FLinearColor::White;
+        AddNavLight(Root, *FString::Printf(TEXT("NavTip%d"), k), At, 2.6f, C, 2.2f, 0, 0.0f);
+    }
+    AddNavLight(Root, TEXT("StrobeFore"), FVector(82, 0, 23.6), 3.0f, FLinearColor(0.9f, 0.95f, 1.0f), 9.0f, 1, 0.0f);
+    AddNavLight(Root, TEXT("StrobeAft"), FVector(-272, 0, 17.0), 3.0f, FLinearColor(0.9f, 0.95f, 1.0f), 9.0f, 1, 0.5f);
+    for (int32 k = 0; k < 5; ++k)
+    {
+        AddNavLight(RingRoot, *FString::Printf(TEXT("RingStrobe%d"), k), Around(0.0, RingRadius + 1.5, k * UE_TWO_PI / 5.0 + UE_PI / 20.0),
+            2.4f, FLinearColor(0.9f, 0.95f, 1.0f), 7.0f, 1, 0.12f * k);
     }
     for (int32 k = 0; k < 8; ++k)
     {
-        const double A = k * UE_TWO_PI / 8.0;
-        AddNavLight(Root, *FString::Printf(TEXT("DockLight%d"), k), FVector(DockingPortX, FMath::Cos(A) * 3.4, FMath::Sin(A) * 3.4),
-            0.9f, FLinearColor(0.2f, 1.0f, 0.35f), 2.5f, 2, 0.0f);
+        AddNavLight(Root, *FString::Printf(TEXT("DockLight%d"), k), Around(DockingPortX - 1.4, 3.6, k * UE_TWO_PI / 8.0),
+            0.7f, FLinearColor(0.2f, 1.0f, 0.35f), 2.5f, 2, 0.0f);
     }
 
-    // Floodlights: the docking node and port (for the approach), and back along the modules.
+    // Docking floods on the boom, shining back over the dust shield.
     for (int32 k = 0; k < 4; ++k)
     {
-        const float Roll = 90.0f * k;
-        const FQuat Q = FQuat(FVector::XAxisVector, FMath::DegreesToRadians(Roll));
-        AddFlood(*FString::Printf(TEXT("FloodFore%d"), k), Q.RotateVector(FVector(108, 0, 10.5)), (Q * FRotator(-12, 0, 0).Quaternion()).Rotator());
-        AddFlood(*FString::Printf(TEXT("FloodAft%d"), k), Q.RotateVector(FVector(72, 0, 10.5)), (Q * FRotator(-14, 180, 0).Quaternion()).Rotator());
+        const double A = UE_HALF_PI * k + UE_PI / 4.0;
+        AddFlood(*FString::Printf(TEXT("FloodShield%d"), k), Around(196.0, 6.5, A), FVector(-22.0, FMath::Sin(A) * 17.0, FMath::Cos(A) * 17.0).Rotation());
+    }
+    // Floodlights: along the command hull, on the ring's spokes, and over the tanks and engines.
+    for (int32 k = 0; k < 4; ++k)
+    {
+        const FQuat Q = FQuat(FVector::XAxisVector, UE_HALF_PI * k + UE_PI / 4.0);
+        AddFlood(*FString::Printf(TEXT("FloodFore%d"), k), Q.RotateVector(FVector(60, 0, 34)), (Q * FRotator(-24, 0, 0).Quaternion()).Rotator());
+        AddFlood(*FString::Printf(TEXT("FloodAft%d"), k), Q.RotateVector(FVector(-30, 0, 44)), (Q * FRotator(-9, 180, 0).Quaternion()).Rotator());
     }
 }
 
@@ -543,7 +655,13 @@ void AAstroRingShipActor::BeginPlay()
     Super::BeginPlay();
     for (UStaticMeshComponent* P : EnginePlumes)
     {
-        PlumeMIDs.Add(MakePlumeMID(this, P));
+        PlumeMIDs.Add(MakeVolumeMID(this, P));
+    }
+    EngineLight = MakeFlameLight(this, Root);
+    if (UMaterialInterface* Hot = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Vehicles/Hardware/MI_HW_Hot.MI_HW_Hot")))
+    {
+        HotMID = UMaterialInstanceDynamic::Create(Hot, this);
+        HotMesh->SetMaterial(0, HotMID);
     }
     if (UMaterialInterface* Light = LoadObject<UMaterialInterface>(nullptr, StationLightPath))
     {
@@ -612,18 +730,40 @@ void AAstroRingShipActor::SetShipTransform(const FVector& Centre, const FQuat& R
 void AAstroRingShipActor::SetEngines(float Power, double ExposureWhite)
 {
     White = ExposureWhite;
-    // Full power in sunlight; between the stars, where the camera's exposure is thousands of
-    // times longer, dimmed to light the hull rather than burn it out.
+    // Held at a fixed share of the exposure white, like the windows: real floodlights would vanish
+    // in sunlight, and burn the hull out in the long exposures between the stars.
     for (USpotLightComponent* S : Floods)
     {
-        S->SetIntensity(static_cast<float>(FMath::Min(60000.0, 1500.0 * ExposureWhite)));
+        S->SetIntensity(static_cast<float>(900.0 * ExposureWhite));
     }
+    // Fusion exhaust: a long, narrow, almost laminar jet, white-blue at the throat fading to violet.
+    const float W = static_cast<float>(ExposureWhite) * Power;
     for (int32 k = 0; k < EnginePlumes.Num(); ++k)
     {
         EnginePlumes[k]->SetVisibility(Power > 0.01f);
-        if (PlumeMIDs.IsValidIndex(k) && PlumeMIDs[k])
+        if (Power > 0.01f && PlumeMIDs.IsValidIndex(k))
         {
-            PlumeMIDs[k]->SetVectorParameterValue(TEXT("Glow"), FLinearColor(0.55f, 0.7f, 1.0f) * static_cast<float>(Power * ExposureWhite * 1.2));
+            const double A = k * UE_TWO_PI / 3.0;
+            FVolumePlume F;
+            F.RadiusM = 11.0;
+            F.LengthM = 420.0 * FMath::Lerp(0.3f, 1.0f, Power);
+            F.Spread = 0.012;
+            F.Diamonds = 0.25f;
+            F.Rough = 0.12f;
+            F.Core = FLinearColor(0.80f, 0.90f, 1.0f) * (W * 1.5f);
+            F.Outer = FLinearColor(0.22f, 0.34f, 1.0f) * (W * 0.32f);
+            // Local +Z toward the nozzle: the ship's +X.
+            SetVolumePlume(EnginePlumes[k], PlumeMIDs[k], FVector(EngineExitX, FMath::Sin(A) * EngineRadius, FMath::Cos(A) * EngineRadius),
+                FQuat::FindBetweenNormals(FVector::ZAxisVector, FVector::XAxisVector), F);
         }
+    }
+    if (HotMID) { HotMID->SetVectorParameterValue(TEXT("Glow"), FLinearColor(1.0f, 0.75f, 0.55f) * (W * 1.6f)); }
+    if (EngineLight)
+    {
+        EngineLight->SetVisibility(Power > 0.01f);
+        EngineLight->SetRelativeLocation(FVector(EngineExitX - 25.0, 0, 0) * 100.0);
+        EngineLight->SetLightColor(FLinearColor(0.62f, 0.76f, 1.0f));
+        EngineLight->SetAttenuationRadius(30000.0f);
+        EngineLight->SetIntensity(W * 1500.0f);
     }
 }

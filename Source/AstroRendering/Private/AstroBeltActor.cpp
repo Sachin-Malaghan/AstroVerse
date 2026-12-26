@@ -174,7 +174,7 @@ void AAstroBeltActor::Tick(float DeltaSeconds)
     {
         Daylight = Rendering->GetEnvironment()->GetDaylight();
     }
-    const bool bShow = CVarAstroBelts.GetValueOnGameThread() != 0 && !IsHidden() && Daylight < 0.95
+    const bool bShow = CVarAstroBelts.GetValueOnGameThread() != 0 && !bSuppressed && !IsHidden() && Daylight < 0.95
         && Sim && Sim->IsReady() && Sim->IsHomeSystem() && !AAstroStarSkyActor::IsLocalStarInSky(this);
     for (UInstancedStaticMeshComponent* ISM : Groups)
     {

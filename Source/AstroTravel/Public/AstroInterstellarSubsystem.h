@@ -6,7 +6,7 @@
 #include "Physics/Relativity.h"
 #include "AstroInterstellarSubsystem.generated.h"
 // Flight to another star under real special relativity (user decision 2026-12-26): constant 1 g
-// acceleration to the midpoint, flip, 1 g braking. The trip is played in about a minute, with the
+// acceleration to the midpoint, then 1 g slowing, nose first throughout. The trip is played in about a minute, with the
 // clock rate ramped so departure and arrival happen at watchable speed. The simulation's origin
 // rides the path; at the midpoint - when no body of either system can be seen - the destination's
 // system is loaded in place of the old one (UAstroSimulationSubsystem::LoadStarSystem) and the
@@ -41,9 +41,9 @@ public:
     double GetTotalCoordinateSeconds() const { return TotalCoordinate; }
     double GetDistanceMeters() const { return Distance; }
     double GetProgress() const { return Duration > 0.0 ? FMath::Clamp(ScreenTime / Duration, 0.0, 1.0) : 0.0; }
-    // -1 = engines aft (accelerating), +1 = engines forward (braking); in between while flipping.
-    double GetFlip() const;
-    // Main engine power 0..1 (off for the flip).
+    // Past the midpoint: speed is coming down. The ship flies nose first throughout.
+    bool IsSlowing() const;
+    // Main engine power 0..1 (first half only).
     double GetEnginePower() const;
     // Flight direction, sim axes.
     const FAstroVector3d& GetHeading() const { return Heading; }

@@ -36,6 +36,7 @@ public:
     void SetGroupVisible(int32 Index, bool bVisible);
     // Centre of the parts that never separate (the crewed craft), vehicle frame (m).
     FVector GetCraftCentreM() const { return CraftCentreM; }
+    double GetCraftSizeM() const { return CraftSizeM; }
     // Earliest separation time (end of the first stage, for piloted staging), or -1.
     double GetFirstSeparation() const;
 
@@ -65,28 +66,40 @@ private:
         FVector PushMS = FVector::ZeroVector;
         bool bSeparated = false;
     };
+    struct FNozzle
+    {
+        FVector ExitM = FVector::ZeroVector;
+        double RadiusM = 1.0;
+        TObjectPtr<UStaticMeshComponent> Core;
+        TObjectPtr<UMaterialInstanceDynamic> MID;
+    };
+    // One flame: every engine of a group that burns over the same window.
     struct FPlume
     {
         int32 Group = INDEX_NONE;
         uint8 Kind = 0;
-        double Start = 0.0, End = 0.0, RadiusM = 1.0;
+        double Start = 0.0, End = 0.0, RadiusM = 0.1, AreaM2 = 1.0;
         FVector ExitM = FVector::ZeroVector;
         bool bOn = false;
         TObjectPtr<UStaticMeshComponent> Outer;
-        TObjectPtr<UStaticMeshComponent> Core;
         TObjectPtr<UMaterialInstanceDynamic> OuterMID;
-        TObjectPtr<UMaterialInstanceDynamic> CoreMID;
+        TArray<FNozzle> Nozzles;
     };
     int32 FindOrAddGroup(FName Name, double SeparateAt, const FVector& Push);
     UStaticMeshComponent* NewPart(USceneComponent* Parent, UStaticMesh* Mesh, const FVector& CentreM, const FVector& Scale, const FRotator& Rotation = FRotator::ZeroRotator);
     void BuildGenericPad(double DeckHeightM);
     void BuildApron();
     void ApplyPlume(FPlume& P, float Power, float VacuumFraction, double ExposureWhite);
+    void FinishThrust(double ExposureWhite); // the flame's light, once every plume has reported
     // Visibility changes propagate to child plumes; put each back to whether it is burning.
     void RestorePlumes();
 
     UPROPERTY() TObjectPtr<USceneComponent> Root;
     UPROPERTY() TObjectPtr<USceneComponent> PadRoot;
+    UPROPERTY() TObjectPtr<class UPointLightComponent> FlameLight;
+    double FlameStrength = 0.0;
+    FVector FlameAtM = FVector::ZeroVector;
+    bool bOwnGrounds = false;
     bool bLaunchTower = false;
     double TowerAzimuth = 0.0;
     UPROPERTY() TArray<TObjectPtr<UObject>> Keep; // components and MIDs created at runtime (GC roots)
@@ -94,6 +107,7 @@ private:
     TArray<FPlume> Plumes;
     TArray<TPair<TObjectPtr<UStaticMeshComponent>, FLinearColor>> PendingColours;
     FVector CraftCentreM = FVector::ZeroVector;
+    double CraftSizeM = 40.0;
 };
 
 UCLASS(NotPlaceable)
@@ -106,17 +120,19 @@ public:
     virtual void BeginPlay() override;
     virtual void Tick(float DeltaSeconds) override;
 
-    // The ring station-ship Odyssey (Tools/Editor/build_station.py). Actor origin = the ring's
+    // The ring station-ship Odyssey (Tools/Editor/build_odyssey.py). Actor origin = the ring's
     // centre; +X = forward (docking node and front port), engines aft. Metres.
-    static constexpr double Length = 420.0;
-    static constexpr double RingRadius = 170.0;     // outer hull
-    static constexpr double DockingPortX = 146.0;   // front docking port face
+    static constexpr double Length = 545.0;
+    static constexpr double RingRadius = 109.0;     // outer hull
+    static constexpr double DockingPortX = 200.0;   // front docking port face
+    static constexpr double EngineExitX = -345.0;   // three engines round the axis
+    static constexpr double EngineRadius = 21.0;
 
     void SetShipTransform(const FVector& Centre, const FQuat& Rotation);
     // Main engines (0..1) and the current exposure white point, which also drives the window,
     // navigation-light and strobe brightness.
     void SetEngines(float Power, double ExposureWhite);
-    // The habitat ring spins about the ship's axis for artificial gravity (rpm; 2.36 = 1 g at 160 m).
+    // The habitat ring spins about the ship's axis for artificial gravity (rpm; 2.99 = 1 g at 100 m).
     void SetRingRpm(float Rpm) { RingRpm = Rpm; }
 
 private:
@@ -137,13 +153,16 @@ private:
     UPROPERTY() TObjectPtr<USceneComponent> RingRoot;
     UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> WindowMeshes;
     UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> WindowMIDs;
+    UPROPERTY() TObjectPtr<UStaticMeshComponent> HotMesh;
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> HotMID;
+    UPROPERTY() TObjectPtr<class UPointLightComponent> EngineLight;
     UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> EnginePlumes;
     UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> PlumeMIDs;
     UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> NavHalos;
     UPROPERTY() TArray<TObjectPtr<class USpotLightComponent>> Floods;
     UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> NavMIDs;
     TArray<FNavLight> NavLights;
-    float RingRpm = 2.36f;
+    float RingRpm = 2.99f;
     float RingAngle = 0.0f;
     float Clock = 0.0f;
     double White = 1.0;

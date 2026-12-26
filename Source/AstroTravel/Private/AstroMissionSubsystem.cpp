@@ -20,8 +20,8 @@
 DEFINE_LOG_CATEGORY_STATIC(LogAstroMission, Log, All);
 
 static TAutoConsoleVariable<FString> CVarMissionVehicle(
-    TEXT("astro.Mission.Vehicle"), TEXT("HLVM3"),
-    TEXT("Launch vehicle for console launches: HLVM3, SaturnV, Shuttle, SLS (rows of DT_Vehicles)"));
+    TEXT("astro.Mission.Vehicle"), TEXT("Garuda"),
+    TEXT("Launch vehicle for console launches: Garuda, HLVM3, SaturnV, Shuttle, SLS (rows of DT_Vehicles)"));
 
 static TAutoConsoleVariable<int32> CVarMissionPilotAscent(
     TEXT("astro.Mission.PilotAscent"), 0,
@@ -128,6 +128,12 @@ namespace
             {
                 Mission->SetDebugPilotInput(FVector(FCString::Atof(*Args[0]), FCString::Atof(*Args[1]), FCString::Atof(*Args[2])));
             }
+        }));
+
+    FAutoConsoleCommandWithWorldAndArgs GAstroCmdMissionSkip(TEXT("astro.Mission.SkipTo"), TEXT("astro.Mission.SkipTo <s> : jump ahead to T+s during the ascent (for testing)"),
+        FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+        {
+            if (UAstroMissionSubsystem* Mission = UAstroMissionSubsystem::Get(World); Mission && Args.Num() > 0) { Mission->SkipTo(FCString::Atod(*Args[0])); }
         }));
 
     FAutoConsoleCommandWithWorld GAstroCmdMissionAbort(TEXT("astro.Mission.Abort"), TEXT("End the mission and remove its vehicles"),
@@ -791,7 +797,16 @@ void UAstroMissionSubsystem::Tick(float DeltaTime)
             break;
         }
         // 1x for the liftoff, then ramp to ~9x so the climb to orbit takes about a minute.
-        const double Rate = 1.0 + 8.0 * FMath::SmoothStep(10.0, 18.0, RealSinceLiftoff);
+        double Rate = 1.0 + 8.0 * FMath::SmoothStep(10.0, 18.0, RealSinceLiftoff);
+        // Slow down to watch every separation happen.
+        for (int32 i = 0; Rocket.IsValid() && i < Rocket->NumGroups(); ++i)
+        {
+            const double Since = MissionTime - Rocket->GroupSeparateAt(i);
+            if (Rocket->GroupSeparateAt(i) >= 0.0 && Rocket->GroupSeparateAt(i) < VehicleSECO)
+            {
+                Rate = FMath::Min(Rate, FMath::Lerp(9.0, 1.6, FMath::SmoothStep(-9.0, -3.0, Since) * (1.0 - FMath::SmoothStep(9.0, 15.0, Since))));
+            }
+        }
         MissionTime = FMath::Min(MissionTime + DeltaTime * Rate * ProfileScale, VehicleSECO);
         const double FirstSep = Rocket.IsValid() ? Rocket->GetFirstSeparation() : -1.0;
         Status.PhaseText = FirstSep < 0.0 || MissionTime < FirstSep ? TEXT("Ascent - first stage") : TEXT("Ascent - upper stage");
@@ -974,36 +989,87 @@ void UAstroMissionSubsystem::Tick(float DeltaTime)
     const FVector MidLocal = FMath::Lerp(FVector(0, 0, VehicleHeight * 0.45), CraftCentreM, CraftBlend);
     const FAstroVector3d RocketMid = CapsuleBase + LocalToBF(Turn.RotateVector(MidLocal));
     const double K = FMath::Clamp(VehicleHeight / 62.0, 0.8, 1.8); // camera distances scale with the vehicle
+    const double KCraft = FMath::Clamp(Rocket->GetCraftSizeM() / 28.0, 0.5, K); // ... and with the craft, in orbit
     FAstroVector3d Cam, Look;
+    // Close on the engines for ignition, out of the flame's way.
+    const FAstroVector3d TowerDir = SiteNorth * FMath::Cos(Rocket->GetTowerAzimuth()) + SiteEast * FMath::Sin(Rocket->GetTowerAzimuth());
+    // The flame trench runs north-south, so this camera stands to the east or west (the sunny side).
+    const FAstroVector3d BaseSide = SiteEast * (CameraSide.Dot(SiteEast) >= 0.0 ? 0.80 : -0.80) - TowerDir * 0.60;
+    const FAstroVector3d BaseCam = SiteUp * (GroundRadius + DeckHeight + 6.0) + BaseSide * (52.0 * K);
+    double Shake = 0.0; // metres of apparent sway at the subject
     const FAstroVector3d GroundCam = SiteUp * (GroundRadius + 9.0) + CameraSide * (290.0 * K);
     const FAstroVector3d ChaseAcross = Side * (Side.Dot(SiteEast.Cross(SiteUp)) >= 0.0 ? ChaseSide : -ChaseSide);
     if (Status.Phase == EAstroMissionPhase::Countdown)
     {
-        Cam = GroundCam;
-        Look = SiteUp * (GroundRadius + DeckHeight + VehicleHeight * 0.5);
+        const bool bIgnition = MissionTime > -4.5 && !bPilotAscent;
+        SetShot(bIgnition ? 1 : 0);
+        Cam = bIgnition ? BaseCam : GroundCam;
+        Look = SiteUp * (GroundRadius + DeckHeight + (bIgnition ? 5.0 : VehicleHeight * 0.5));
+        Shake = bIgnition ? 0.10 * FMath::Clamp(MissionTime + 3.0, 0.0, 3.0) : 0.0;
     }
     else if (Status.Phase == EAstroMissionPhase::Ascent)
     {
         const double PullBack = (bStageSeparated && MissionTime < FirstSep + 40.0 ? 110.0 : 55.0) * K;
         const FAstroVector3d Chase = RocketMid - Axis * PullBack + ChaseAcross * (140.0 * K) + LocalUp * (25.0 * K);
-        const double Blend = FMath::SmoothStep(8.0, 16.0, RealSinceLiftoff);
-        // Ground camera first (the vehicle clears the tower), then a chase camera.
-        Cam = GroundCam + (Chase - GroundCam) * Blend;
-        Look = RocketMid + Axis * (20.0 * Blend);
+        const double Blend = FMath::SmoothStep(9.0, 17.0, RealSinceLiftoff);
+        if (RealSinceLiftoff < 3.2 && !bPilotAscent)
+        {
+            // Still at the pad as the engines climb out of the picture.
+            SetShot(1);
+            Cam = BaseCam;
+            Look = SiteUp * (GroundRadius + DeckHeight + 5.0) + (Base - TrajectoryBF(0.0)) * 0.8;
+            Shake = 0.3;
+        }
+        else if (!bPilotAscent && FirstSep > 60.0 && MissionTime > FirstSep - 7.0 && MissionTime < FirstSep + 7.0)
+        {
+            // Camera on the vehicle looking back down it: the boosters fall away over the Earth.
+            SetShot(3);
+            const double Out = ChaseAcross.Dot(Side) >= 0.0 ? 1.0 : -1.0;
+            Cam = CapsuleBase + LocalToBF(FVector(Out * VehicleHeight * 0.17, 0, VehicleHeight * 0.66));
+            Look = CapsuleBase + LocalToBF(FVector(Out * 2.0, 0, 0));
+            Shake = 0.12;
+        }
+        else
+        {
+            // Ground camera first (the vehicle clears the tower), then a chase camera.
+            SetShot(2);
+            Cam = GroundCam + (Chase - GroundCam) * Blend;
+            Look = RocketMid + Axis * (20.0 * Blend);
+            Shake = 0.5 * FMath::Exp(-RealSinceLiftoff / 5.0);
+        }
     }
     else if (Status.Phase == EAstroMissionPhase::Coast || Status.Phase == EAstroMissionPhase::Rendezvous)
     {
-        // Ride just behind the craft, looking ahead at the ship as it grows.
-        Cam = RocketMid - Axis * (70.0 * K) + Side * (28.0 * K) + LocalUp * (14.0 * K);
-        Look = ShipCentre;
+        const double Sunward = ChaseAcross.Dot(Side) >= 0.0 ? 1.0 : -1.0;
+        if (!bPiloted && Status.Phase == EAstroMissionPhase::Rendezvous && PhaseSeconds < 7.0)
+        {
+            // Meet the ship first: a slow pass along its sunlit side, the capsule closing in beyond it.
+            SetShot(6);
+            const double A = -0.55 + 0.085 * PhaseSeconds;
+            Look = ShipCentre + Axis * 60.0;
+            Cam = Look + (Side * (Sunward * FMath::Cos(A)) + Axis * FMath::Sin(A) + LocalUp * 0.30) * 430.0;
+        }
+        else
+        {
+            // Ride just behind the craft, looking ahead at the ship as it grows.
+            SetShot(4);
+            Cam = RocketMid - Axis * (70.0 * KCraft) + Side * (Sunward * 30.0 * KCraft) + LocalUp * (16.0 * KCraft);
+            Look = ShipCentre;
+        }
     }
     else // Docked: close on the port, then pulling back to show the whole station
     {
+        SetShot(5);
         const double Pull = FMath::SmoothStep(2.0, 16.0, PhaseSeconds);
         const double A = PhaseSeconds * 0.12;
         const FAstroVector3d Port = ShipCentre - Axis * AstroRingShipDockOffset();
-        Look = Port + (ShipCentre - Port) * Pull;
-        Cam = Look + (Side * FMath::Cos(A) + LocalUp * 0.4 + Axis * (FMath::Sin(A) * 0.6 - 0.3)) * FMath::Lerp(150.0 * K, 820.0, Pull);
+        Look = Port + (ShipCentre - Axis * -70.0 - Port) * Pull; // the ship's middle is 70 m behind its ring
+        Cam = Look + (Side * FMath::Cos(A) + LocalUp * 0.4 + Axis * (FMath::Sin(A) * 0.6 - 0.3)) * FMath::Lerp(60.0 + 90.0 * KCraft, 640.0, Pull);
+    }
+    if (Shake > 0.0)
+    {
+        const double S = GetWorld()->GetRealTimeSeconds();
+        Look = Look + LocalUp * (Shake * (FMath::Sin(S * 61.0) * 0.6 + FMath::Sin(S * 37.0) * 0.4)) + Side * (Shake * FMath::Sin(S * 47.0) * 0.7);
     }
     PlaceCamera(Sim, Cam, Look);
     UpdateEarthshine(Sim, LocalUp, Altitude, true);
@@ -1056,7 +1122,15 @@ void UAstroMissionSubsystem::Tick(float DeltaTime)
                 Pos = Pos - Axis * (6.0 * Dt * Dt) - LocalUp * (4.5 * Dt * Dt);
             }
             const FQuat Tumble = FQuat(Sim->SimToEngineDirection(BodyFixedDirToSim(Sim, Side)), FMath::DegreesToRadians(Dt * TumbleDegS));
-            Rocket->SetGroupTransform(i, ToEngine(Sim, Pos), Tumble * G.Rotation);
+            if (SepAt >= VehicleSECO)
+            {
+                // Both coast in the same orbit: only the springs' push drives them apart.
+                Rocket->SetGroupTransform(i, ToEngine(Sim, Base + G.Push * Dt), RocketRot);
+            }
+            else
+            {
+                Rocket->SetGroupTransform(i, ToEngine(Sim, Pos), Tumble * G.Rotation);
+            }
             Rocket->SetGroupVisible(i, Dt < 60.0);
         }
     }
@@ -1107,6 +1181,29 @@ void UAstroMissionSubsystem::Tick(float DeltaTime)
     Ship->SetEngines(0.0f, White);
     Rocket->SetUpperVisible(true);
 
+}
+
+void UAstroMissionSubsystem::SkipTo(double Seconds)
+{
+    if (Status.Phase == EAstroMissionPhase::Countdown || Status.Phase == EAstroMissionPhase::Ascent)
+    {
+        Status.Phase = EAstroMissionPhase::Ascent;
+        MissionTime = FMath::Max(MissionTime, Seconds);
+        RealSinceLiftoff = FMath::Max(RealSinceLiftoff, 30.0);
+    }
+}
+
+void UAstroMissionSubsystem::SetShot(int32 InShot)
+{
+    if (Shot == InShot)
+    {
+        return;
+    }
+    Shot = InShot;
+    if (const APlayerController* PC = GetWorld()->GetFirstPlayerController(); PC && PC->PlayerCameraManager)
+    {
+        PC->PlayerCameraManager->SetGameCameraCutThisFrame();
+    }
 }
 
 double UAstroMissionSubsystem::AstroRingShipDockOffset()
@@ -1167,14 +1264,24 @@ void UAstroMissionSubsystem::UpdateShipRidingAlong()
     {
         return;
     }
-    const FQuat Q = View->GetActorQuat();
-    // Far enough ahead that the whole ring station (340 m across) sits in the view.
-    const FVector Pos = View->GetActorLocation() + Q.RotateVector(FVector(1100.0, 0.0, -170.0) * 100.0);
-    Ship->SetActorHiddenInGame(false);
-    Ship->SetShipTransform(Pos, Q);
+    // Nose first all the way (user decision 2026-12-26, no tail-first braking): main engines for the
+    // first half, then a glide in. The camera rides off its quarter and settles back on the
+    // destination for the arrival.
     const UAstroTravelSubsystem* Travel = UAstroTravelSubsystem::Get(this);
     const double P = Travel ? Travel->GetProgress() : 0.0;
-    Ship->SetEngines(static_cast<float>(FMath::Clamp(P * 12.0, 0.0, 1.0) * FMath::Clamp((0.92 - P) * 12.0, 0.0, 1.0)), ExposureWhite(Sim));
+    const FQuat Course = View->GetActorQuat();
+    const double Aside = FMath::SmoothStep(0.03, 0.16, P) * (1.0 - FMath::SmoothStep(0.80, 0.95, P));
+    const FQuat Q = Course * FRotator(-7.0 * Aside, (30.0 - 12.0 * P) * Aside, 0.0).Quaternion();
+    View->SetActorRotation(Q);
+    // Nearly stopped, she eases off the line of approach as she settles into orbit.
+    const double Broadside = FMath::SmoothStep(0.93, 1.0, P);
+    const FQuat Attitude = Course * FQuat(FVector::ZAxisVector, -0.6 * Broadside);
+    const FVector Pos = View->GetActorLocation() + Q.RotateVector(FMath::Lerp(FVector(1000.0, 150.0 * Broadside, -190.0), FVector(760.0, -60.0, -70.0), Aside) * 100.0);
+    Ship->SetActorHiddenInGame(false);
+    Ship->SetShipTransform(Pos, Attitude);
+    // Lit once she has swung onto the course (the first 12%), out at the midpoint.
+    const double Boost = FMath::SmoothStep(0.06, 0.13, P) * (1.0 - FMath::SmoothStep(0.46, 0.54, P));
+    Ship->SetEngines(static_cast<float>(Boost), ExposureWhite(Sim));
     Status.PhaseText = FString::Printf(TEXT("%s en route to %s"), ShipName, *Destination.ToString());
     Status.SpeedKmS = Travel ? Travel->GetSpeedMetersPerSecond() / 1000.0 : 0.0;
     Status.PilotText = bPiloted ? TEXT("W / S: main engine throttle (faster / slower cruise)") : FString();
@@ -1200,14 +1307,13 @@ void UAstroMissionSubsystem::UpdateShipInterstellar()
     {
         return;
     }
-    // The ship points along the flight, turning end over end at the midpoint to brake; the
-    // camera keeps its distance and circles it.
+    // The ship points along the flight, nose first, from start to finish; the camera keeps its
+    // distance and circles it.
     const FVector Forward = Sim->SimToEngineDirection(Flight->GetHeading()).GetSafeNormal();
     const FQuat Course = FRotationMatrix::MakeFromXZ(Forward, FVector::UpVector).ToQuat();
-    const FQuat Attitude = Course * FQuat(FVector::ZAxisVector, FMath::DegreesToRadians(90.0 * (Flight->GetFlip() + 1.0)));
     const FQuat Q = View->GetActorQuat();
     Ship->SetActorHiddenInGame(false);
-    Ship->SetShipTransform(View->GetActorLocation() + Q.RotateVector(FVector(1000.0, 0.0, -150.0) * 100.0), Attitude);
+    Ship->SetShipTransform(View->GetActorLocation() + Q.RotateVector(FVector(1000.0, 0.0, -150.0) * 100.0), Course);
     const double White = ExposureWhite(Sim);
     Ship->SetEngines(static_cast<float>(Flight->GetEnginePower()), White);
 
@@ -1225,7 +1331,7 @@ void UAstroMissionSubsystem::UpdateShipInterstellar()
         TEXT("Behind you the Sun is already just the brightest star."),
         TEXT("Look ahead: the stars are drawing together. At this speed their light comes at you from the front, like rain on a windscreen."),
         TEXT("Stars ahead turn blue and stars behind turn red: their light waves are squeezed and stretched by your speed."),
-        TEXT("Halfway. Odyssey turns around to point its engines forward: braking takes as long as speeding up did."),
+        TEXT("Halfway. Main engines off: slowing down takes as long as speeding up did."),
         TEXT("Slowing down: the sky spreads back out to normal."),
     };
     const double At[] = { 0.0, S.Beta > 0.3 ? 0.0 : 2.0, S.Beta > 0.72 ? 0.0 : 2.0, 0.485, 0.72 };

@@ -65,7 +65,7 @@ public:
 
     // Launch from (geodetic lat, east lon) on Earth to Destination. SiteName is for the HUD.
     // bPiloted: the autopilot flies the ascent, you fly the docking (RCS) and the cruise; astro.Mission.PilotAscent 1 hands you the ascent too.
-    // Vehicle: a row of DT_Vehicles (None = astro.Mission.Vehicle, default HLVM3).
+    // Vehicle: a row of DT_Vehicles (None = astro.Mission.Vehicle, default Garuda).
     bool Launch(FName Destination, double LatDeg, double LonDeg, const FString& SiteName, bool bPiloted = false, FName Vehicle = NAME_None);
 
     // Pilot controls, fed by the pawn every frame: Move = (forward/back, right/left, up/down),
@@ -82,6 +82,8 @@ public:
     void SetDebugPilotInput(const FVector& Move) { DebugMove = Move; }
     FVector DebugMove = FVector::ZeroVector;
     bool IsPiloting() const;
+    // Jump ahead in the ascent (testing).
+    void SkipTo(double Seconds);
     void Abort();
 
     // True while the director drives the camera (the pawn stands down).
@@ -113,6 +115,9 @@ private:
     void SetFillLight(const FVector& Direction, double Lux, const FLinearColor& Colour);
     int32 StarEvent = 0;
     static double AstroRingShipDockOffset();
+    // Broadcast-style direction: jump to another camera without smearing the last picture into it.
+    void SetShot(int32 InShot);
+    int32 Shot = 0;
     void UpdateShipRidingAlong();
     UFUNCTION() void HandleArrived(FName BodyID);
 

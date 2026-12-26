@@ -166,15 +166,14 @@ double UAstroInterstellarSubsystem::ProperAt(double Seconds) const
     return FMath::Lerp(Clock[I], Clock[I + 1], X - I);
 }
 
-double UAstroInterstellarSubsystem::GetFlip() const
+bool UAstroInterstellarSubsystem::IsSlowing() const
 {
-    return FMath::SmoothStep(-3.5, 3.5, ScreenTime - 0.5 * Duration) * 2.0 - 1.0;
+    return ScreenTime >= 0.5 * Duration;
 }
 
 double UAstroInterstellarSubsystem::GetEnginePower() const
 {
-    const double Off = FMath::Clamp((FMath::Abs(ScreenTime - 0.5 * Duration) - 3.6) / 1.2, 0.0, 1.0);
-    return Off * FMath::Clamp(ScreenTime / 2.0, 0.0, 1.0) * FMath::Clamp((Duration - ScreenTime) / 1.5, 0.0, 1.0);
+    return FMath::Clamp(ScreenTime / 2.0, 0.0, 1.0) * FMath::Clamp((0.5 * Duration - ScreenTime) / 1.5, 0.0, 1.0);
 }
 
 void UAstroInterstellarSubsystem::AddLook(const FVector2D& Delta)
@@ -264,7 +263,7 @@ void UAstroInterstellarSubsystem::Apply()
     Sim->SetObserverBeta(Heading * State.Beta);
     View->SetActorLocation(FVector::ZeroVector);
 
-    // Look where we're going; swing round the ship to watch the flip; the user can look anywhere.
+    // Look where we're going; swing round the ship at the midpoint; the user can look anywhere.
     const FVector Forward = Sim->SimToEngineDirection(Heading).GetSafeNormal();
     const FQuat Ahead = FRotationMatrix::MakeFromXZ(Forward, FVector::UpVector).ToQuat();
     const double Mid = ScreenTime - 0.5 * Duration;

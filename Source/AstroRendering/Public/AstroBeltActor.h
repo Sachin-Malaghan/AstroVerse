@@ -27,6 +27,8 @@ class ASTRORENDERING_API AAstroBeltActor : public AActor
     GENERATED_BODY()
 
 public:
+    // Hidden while a launch or docking is being filmed (set by the HUD), whatever the toggle says.
+    static inline bool bSuppressed = false;
     AAstroBeltActor();
     virtual void Tick(float DeltaSeconds) override;
     virtual void BeginPlay() override;

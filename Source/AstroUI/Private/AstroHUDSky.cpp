@@ -279,8 +279,7 @@ FString UAstroHUDWidget::InterstellarText() const
     // Close to 1 the nines matter: 0.99871 c.
     const FString Speed = S.Beta < 0.1 ? AstroUIFormat::Speed(S.Beta * Relativity::C)
                         : S.Beta < 0.99 ? FString::Printf(TEXT("%.3f c"), S.Beta) : FString::Printf(TEXT("%.5f c"), S.Beta);
-    const double Flip = Flight->GetFlip();
-    const TCHAR* Burn = Flip < -0.98 ? TEXT("accelerating at 1 g") : Flip > 0.98 ? TEXT("braking at 1 g") : TEXT("engines off, turning around");
+    const TCHAR* Burn = Flight->IsSlowing() ? TEXT("slowing at 1 g") : TEXT("accelerating at 1 g");
     FString Text = FString::Printf(TEXT("SPEED  %s     gamma %.2f     %s\n"), *Speed, S.Gamma, Burn);
     Text += FString::Printf(TEXT("Travelled %s     to go %s\n\n"), S.TravelledMeters < 0.01 * Ly ? *AstroUIFormat::Distance(S.TravelledMeters) : *FString::Printf(TEXT("%.2f ly"), S.TravelledMeters / Ly),
         S.RemainingMeters < 0.01 * Ly ? *AstroUIFormat::Distance(S.RemainingMeters) : *FString::Printf(TEXT("%.2f ly"), S.RemainingMeters / Ly));

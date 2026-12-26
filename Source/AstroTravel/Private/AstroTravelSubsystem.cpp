@@ -115,6 +115,20 @@ bool UAstroTravelSubsystem::BeginTravel(FName BodyID, bool bForceCinematic)
     }
     ArrivalOffset = ArrivalDir * ArrivalDistance;
     StartAbsolute = BodyPos + StartOffset;
+    // Leaving orbit: remember what we are orbiting, so the path can swing round it, not through it.
+    bDepartRound = false;
+    double Nearest = 40.0;
+    for (int32 i = 0; i < Registry.Num(); ++i)
+    {
+        const FAstroVector3d Centre = Sim->GetSimulation().GetBodyState(i).Position;
+        const double Radii = (StartAbsolute - Centre).Length() / FMath::Max(Registry.Get(i).EquatorialRadiusMeters, 1.0);
+        if (i != Body && Radii < Nearest && (BodyPos - Centre).Length() > 3.0 * (StartAbsolute - Centre).Length())
+        {
+            Nearest = Radii;
+            DepartCentre = Centre;
+            bDepartRound = true;
+        }
+    }
     bHasLastPosition = false;
     SpeedMps = 0.0;
     RemainingMeters = StartOffset.Length();
@@ -292,7 +306,25 @@ void UAstroTravelSubsystem::ApplyRealFlight(UAstroSimulationSubsystem* Sim, AAct
     {
         Travelled = Length;
     }
-    const FAstroVector3d Position = StartAbsolute + Line * (Travelled / Length);
+    // From orbit the way out is a spiral: the distance from the planet always grows while the bearing
+    // turns from where we are to where the destination lies, and hits the arrival point exactly.
+    const FAstroVector3d FromStart = StartAbsolute - DepartCentre, FromTarget = Target - DepartCentre;
+    const double R0 = FromStart.Length(), R1 = FromTarget.Length();
+    auto PathAt = [&](double Distance)
+    {
+        if (!bDepartRound || R1 <= R0 * 1.5)
+        {
+            return StartAbsolute + Line * (Distance / Length);
+        }
+        const double R = FMath::Lerp(R0, R1, Distance / Length);
+        const FAstroVector3d A = FromStart * (1.0 / R0), B = FromTarget * (1.0 / R1);
+        const double Angle = FMath::Acos(FMath::Clamp(A.Dot(B), -1.0, 1.0));
+        FAstroVector3d Across = B - A * A.Dot(B);
+        Across = Across.Length() > 1e-6 ? Across.Normalized() : A.Cross(FAstroVector3d(0.0, 0.0, 1.0)).Normalized();
+        const double Turn = Angle * (1.0 - R0 / R) / (1.0 - R0 / R1);
+        return DepartCentre + (A * FMath::Cos(Turn) + Across * FMath::Sin(Turn)) * R;
+    };
+    const FAstroVector3d Position = Travelled >= Length ? Target : PathAt(Travelled);
     RemainingMeters = (BodyPos - Position).Length();
 
     const double Dt = FMath::Max(static_cast<double>(GetWorld()->GetDeltaSeconds()), 1e-4);
@@ -303,8 +335,12 @@ void UAstroTravelSubsystem::ApplyRealFlight(UAstroSimulationSubsystem* Sim, AAct
     // The origin rides the path; the viewer sits at engine (0,0,0) looking at the destination.
     Sim->SetRenderOriginAnchor(Destination, Position - BodyPos);
     View->SetActorLocation(FVector::ZeroVector);
-    const FVector ToBody = Sim->SimToEngineDirection((BodyPos - Position).Normalized());
-    const FQuat Facing = FRotationMatrix::MakeFromXZ(ToBody, FVector::UpVector).ToQuat();
+    // Look where we are going: along the path on the way out, at the destination after that.
+    const double Step = FMath::Max(1000.0, (Position - DepartCentre).Length() * 1e-3);
+    const FAstroVector3d Along = (PathAt(Travelled + Step) - PathAt(Travelled)).Normalized();
+    const double Settled = bDepartRound ? FMath::SmoothStep(0.25, 0.45, S) : 1.0;
+    const FVector Ahead = Sim->SimToEngineDirection((Along * (1.0 - Settled) + (BodyPos - Position).Normalized() * Settled).Normalized());
+    const FQuat Facing = FRotationMatrix::MakeFromXZ(Ahead, FVector::UpVector).ToQuat();
     View->SetActorRotation(FQuat::Slerp(StartRotation, Facing, FMath::SmoothStep(0.0, 0.12, S)));
     OnPathApplied.Broadcast();
 }

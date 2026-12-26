@@ -29,7 +29,9 @@ float ocean = SpecAmount > 0.0 ? SpecTex.SampleGrad(SpecTexSampler, uv, gx, gy).
 // so there is detail at whatever scale you're viewing from - orbit, low flight or on foot -
 // and nothing finer than a pixel to shimmer.
 float3 p = LocalPos * 0.01;
-float pixel = max(length(ddx(p)), length(ddy(p))); // metres per pixel here
+// Metres per pixel here: between the two footprints, or the ground goes flat at grazing angles.
+float3 px = ddx(p), py = ddy(p);
+float pixel = max(pow(length(px) * length(py), 0.5), 0.3 * max(length(px), length(py)));
 float n = 0.0, weightSum = 0.0, amp = 0.5, freq = 1.0 / 2000.0;
 for (int o = 0; o < 12; ++o)
 {
@@ -58,4 +60,6 @@ for (int o = 0; o < 12; ++o)
 n = n / weightSum; // -0.5 .. 0.5
 float detail = max(0.3, 1.0 + 2.2 * n * (1.0 - ocean));
 albedo *= detail * lerp(1.0, 0.55 + 0.9 * (n + 0.5), Procedural);
+// On Earth, dry grass and bare soil where the noise is high, denser green where it is low.
+if (SpecAmount > 0.0) albedo *= 1.0 + (1.0 - ocean) * clamp(n * 3.0, -0.5, 0.5) * float3(1.0, 0.35, -0.35);
 return float4(albedo, ocean);

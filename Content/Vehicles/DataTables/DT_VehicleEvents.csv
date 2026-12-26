@@ -27,3 +27,11 @@ SLS_02,SLS,132.0,"Solid rocket booster separation"
 SLS_03,SLS,195.0,"Launch abort system jettisoned"
 SLS_04,SLS,486.0,"Core stage main engine cutoff"
 SLS_05,SLS,498.0,"Core stage separation - Orion and the ICPS in orbit"
+Garuda_00,Garuda,0.0,"Liftoff! Seven engines and two solid boosters, 26 meganewtons"
+Garuda_01,Garuda,66.0,Max-Q: the air pushes back hardest now
+Garuda_02,Garuda,122.0,Booster separation
+Garuda_03,Garuda,232.0,Main engine cutoff
+Garuda_04,Garuda,236.0,Stage separation - upper stage hydrogen engine starting
+Garuda_05,Garuda,262.0,Escape tower jettisoned - no longer needed
+Garuda_06,Garuda,520.0,Engine cutoff. Orbit! 7.8 km/s
+Garuda_07,Garuda,533.0,The crew capsule separates from its upper stage

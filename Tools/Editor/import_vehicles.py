@@ -42,7 +42,27 @@ def import_csv_table(csv_path, destination, name, struct_path):
     log("Imported " + ", ".join(task.get_editor_property("imported_object_paths")))
 
 
-def import_meshes(force=False):
+def finish_hardware(mesh):
+    """Meshes from hardsurface.py: slots SLOT_HW_<Look> get the game's MI_HW_<Look>, and no Nanite
+    (it would only add its decimated fallback on SM5 cards)."""
+    looks = []
+    for i, slot in enumerate(mesh.get_editor_property("static_materials")):
+        name = str(slot.get_editor_property("material_slot_name")) + " " + (slot.material_interface.get_name() if slot.material_interface else "")
+        if "HW_" in name:
+            looks.append((i, name.split("HW_")[1].split()[0]))
+    if not looks:
+        return
+    for i, look in looks:
+        path = "/Game/Rendering/Materials/M_StationLight" if look == "Window" else "/Game/Vehicles/Hardware/MI_HW_" + look
+        mesh.set_material(i, EAL.load_asset(path))
+    settings = mesh.get_editor_property("nanite_settings")
+    settings.set_editor_property("enabled", False)
+    mesh.set_editor_property("nanite_settings", settings)
+    mesh.set_editor_property("lod_group", "None")
+    log("%s: %s, %d triangles" % (mesh.get_name(), [l for _, l in looks], mesh.get_num_triangles(0)))
+
+
+def import_meshes(force=""):
     if not os.path.isdir(SOURCE):
         unreal.log_warning("[import_vehicles] No " + SOURCE + " - run Tools/Editor/build_vehicles.py in Blender first")
         return
@@ -54,10 +74,11 @@ def import_meshes(force=False):
             part = f[:-4]
             dest = "/Game/Vehicles/%s/%s" % (vehicle, part)
             target = "%s/SM_%s" % (dest, part)
-            if EAL.does_asset_exist(target) and not force:
+            if EAL.does_asset_exist(target) and not (force == "1" or vehicle in force.split(",")):
                 continue
             if EAL.does_directory_exist(dest):
                 EAL.delete_directory(dest)
+                unreal.SystemLibrary.collect_garbage()
             task = unreal.AssetImportTask()
             task.set_editor_property("filename", os.path.join(folder, f))
             task.set_editor_property("destination_path", dest)
@@ -80,6 +101,7 @@ def import_meshes(force=False):
                 EAL.rename_asset(mesh.get_path_name().split(".")[0], target)
                 mesh = EAL.load_asset(target)
             mesh.set_editor_property("light_map_resolution", 64)
+            finish_hardware(mesh)
             EAL.save_loaded_asset(mesh)
             b = mesh.get_bounding_box()
             log("%s  bounds cm (%.0f %.0f %.0f) .. (%.0f %.0f %.0f)" % (target, b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z))
@@ -93,6 +115,8 @@ def keep_full_detail():
         if not isinstance(mesh, unreal.StaticMesh):
             continue
         settings = mesh.get_editor_property("nanite_settings")
+        if not settings.get_editor_property("enabled"):
+            continue
         before = mesh.get_num_triangles(0)
         if settings.get_editor_property("enabled") and settings.get_editor_property("fallback_percent_triangles") < 1.0 \
                 or settings.get_editor_property("fallback_target") != unreal.NaniteFallbackTarget.PERCENT_TRIANGLES:
@@ -110,7 +134,7 @@ def import_tables():
         import_csv_table(os.path.join(base, name + ".csv"), "/Game/Vehicles/DataTables", name, "/Script/AstroTravel." + struct)
 
 
-import_meshes(force=os.environ.get("ASTRO_REIMPORT_VEHICLES") == "1")
+import_meshes(force=os.environ.get("ASTRO_REIMPORT_VEHICLES", ""))
 keep_full_detail()
 import_tables()
 log("Done")

@@ -127,6 +127,7 @@ void UAstroPauseMenuWidget::Build()
         "Stars: HYG Database 4.0 (David Nash), CC BY-SA 4.0     Constellations, Messier objects: d3-celestial (Olaf Frohn)\n"
         "Exoplanets: NASA Exoplanet Archive, operated by Caltech under contract with NASA; their surfaces are artist's impressions\n"
         "3D models: Saturn V, Space Shuttle, SLS Block 1, Mobile Launcher - NASA 3D Resources (github.com/nasa/NASA-3D-Resources)\n"
+        "Garuda, its launch complex and the starship Odyssey: AstroVerse original designs\n"
         "HLVM3 / Gaganyaan: AstroVerse model from published ISRO dimensions (approximate)\n"
         "Planetary orbital elements: JPL, Standish, \"Keplerian Elements for Approximate Positions of the Major Planets\"\n"
         "Gravitational parameters: JPL DE440     Rotation models: IAU WGCCRE\n"

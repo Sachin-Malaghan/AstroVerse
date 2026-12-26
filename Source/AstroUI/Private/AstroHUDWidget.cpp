@@ -9,6 +9,7 @@
 #include "AstroUIFormat.h"
 #include "AstroSiteSubsystem.h"
 #include "AstroMissionSubsystem.h"
+#include "AstroBeltActor.h"
 #include "AstroInterstellarSubsystem.h"
 #include "Sound/SoundWave.h"
 #include "AstroStarSkyActor.h"
@@ -611,6 +612,10 @@ void UAstroHUDWidget::UpdateBodyList()
 void UAstroHUDWidget::UpdateOrbits(float DeltaTime)
 {
     ScreenLines.Reset();
+    const UAstroMissionSubsystem* Filming = UAstroMissionSubsystem::Get(this);
+    // From the countdown to the arrival the mission is filmed, not plotted: no belts, no orbit lines.
+    const bool bFilming = Filming && Filming->GetStatus().bActive && !Filming->GetStatus().bIdle;
+    AAstroBeltActor::bSuppressed = bFilming;
     const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
     APlayerController* PC = GetOwningPlayer();
     const UAstroScaleDomainSubsystem* Domains = UAstroScaleDomainSubsystem::Get(this);
@@ -620,9 +625,9 @@ void UAstroHUDWidget::UpdateOrbits(float DeltaTime)
     {
         return;
     }
-    if (const UAstroMissionSubsystem* Mission = UAstroMissionSubsystem::Get(this); Mission && Mission->GetStatus().bActive && Mission->GetStatus().Phase <= EAstroMissionPhase::Docked)
+    if (bFilming)
     {
-        return; // launch to docking is filmed, not plotted
+        return;
     }
     const FBodyRegistry& Registry = Sim->GetRegistry();
     const FSolarSystemSimulation& State = Sim->GetSimulation();
@@ -1183,6 +1188,11 @@ void UAstroHUDWidget::UpdateTravel()
     const ESlateVisibility Visible = bTravelling ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
     TravelText->SetVisibility(Visible);
     TravelBar->SetVisibility(Visible);
+    // Clear of the mission caption, which docks bottom left.
+    const UAstroMissionSubsystem* Flying = UAstroMissionSubsystem::Get(this);
+    const FVector2D Clear(Flying && Flying->GetStatus().bActive ? 170.0 : 0.0, 0.0);
+    TravelText->SetRenderTranslation(Clear);
+    TravelBar->SetRenderTranslation(Clear);
     if (bTravelling)
     {
         FString Extra;

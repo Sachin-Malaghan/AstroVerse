@@ -82,6 +82,8 @@ private:
     int32 Destination = INDEX_NONE;
     FAstroVector3d StartOffset;   // pawn - destination at departure (m)
     FAstroVector3d ArrivalOffset; // pawn - destination at arrival (m)
+    FAstroVector3d DepartCentre;  // real flight: the body we leave orbit around, if any
+    bool bDepartRound = false;
     FAstroVector3d StartAbsolute; // real flight: departure point (sim frame, fixed)
     FAstroVector3d LastPosition;
     bool bHasLastPosition = false;

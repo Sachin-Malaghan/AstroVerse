@@ -96,5 +96,5 @@ struct ASTROTRAVEL_API FAstroVehicleCatalog
     static TArray<const FAstroVehicleEngineRow*> Engines(FName Vehicle);
     // Sorted by time.
     static TArray<const FAstroVehicleEventRow*> Events(FName Vehicle);
-    static FName Default() { return TEXT("HLVM3"); }
+    static FName Default() { return TEXT("Garuda"); }
 };

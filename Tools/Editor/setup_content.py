@@ -654,7 +654,11 @@ def build_mission_materials():
     m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
     m.set_editor_property("two_sided", True)
     g = Graph(m)
-    MEL.connect_material_property(g.vector("Glow", (1.0, 0.78, 0.5, 1)), "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    pane = g.node(unreal.MaterialExpressionVertexColor)  # blue: how brightly this cabin is lit
+    lit = g.node(unreal.MaterialExpressionMultiply, x=-300)
+    MEL.connect_material_expressions(g.vector("Glow", (1.0, 0.78, 0.5, 1)), "", lit, "A")
+    MEL.connect_material_expressions(pane, "B", lit, "B")
+    MEL.connect_material_property(lit, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     finish(m)
 
     # Navigation lights / strobes: additive halo on a sphere.
@@ -672,6 +676,103 @@ def build_mission_materials():
     MEL.connect_material_property(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     finish(m)
     log("Built mission materials")
+
+
+HARDWARE = "/Game/Vehicles/Hardware"
+# Looks of the vehicles' hull materials: texture set and tint (previews in Blender: hardsurface.py LOOKS).
+HARDWARE_LOOKS = {
+    "White": ("Paint", (0.80, 0.80, 0.79)), "Grey": ("Paint", (0.36, 0.37, 0.39)), "Orange": ("Paint", (0.80, 0.24, 0.04)),
+    "Black": ("Paint", (0.035, 0.036, 0.04)), "Shell": ("Clean", (0.82, 0.82, 0.81)), "ShellGrey": ("Clean", (0.42, 0.43, 0.45)),
+    "ShellBlack": ("Clean", (0.03, 0.031, 0.034)), "ShellOrange": ("Clean", (0.80, 0.22, 0.03)), "Concrete": ("Clean", (0.40, 0.385, 0.355)), "Red": ("Paint", (0.42, 0.07, 0.04)), "Leaf": ("Ground", (0.62, 0.72, 0.5)),
+    "Ground": ("Ground", (0.9, 0.9, 0.9)), "Sand": ("Clean", (0.62, 0.53, 0.38)),
+    "Dark": ("Metal", (0.13, 0.135, 0.145)), "Metal": ("Metal", (0.55, 0.55, 0.56)), "Copper": ("Metal", (0.62, 0.36, 0.22)),
+    "Hot": ("Metal", (0.25, 0.24, 0.24)), "Foil": ("Foil", (0.95, 0.66, 0.26)), "Radiator": ("Radiator", (0.10, 0.10, 0.11)),
+}
+
+
+def import_hardware_textures():
+    folder = os.path.join(PROJECT_DIR, "SourceArt", "Textures", "Hardware")
+    tasks = []
+    for f in sorted(os.listdir(folder)):
+        task = unreal.AssetImportTask()
+        task.set_editor_property("filename", os.path.join(folder, f))
+        task.set_editor_property("destination_path", HARDWARE)
+        task.set_editor_property("replace_existing", True)
+        task.set_editor_property("automated", True)
+        tasks.append(task)
+    ASSET_TOOLS.import_asset_tasks(tasks)
+    for f in sorted(os.listdir(folder)):
+        t = EAL.load_asset("%s/%s" % (HARDWARE, f[:-4]))
+        kind = f[:-4].rsplit("_", 1)[1]
+        t.set_editor_property("srgb", kind == "D")
+        if kind == "N":
+            t.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_NORMALMAP)
+            t.set_editor_property("flip_green_channel", True)  # generated with green up
+        elif kind == "M":
+            t.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_MASKS)
+        EAL.save_loaded_asset(t)
+
+
+def build_hardware_materials():
+    """Vehicle hulls (hardsurface.py): weathered textures, baked occlusion and per-plate tint in the vertex colour."""
+    import_hardware_textures()
+    m = fresh_material("M_Hardware")
+    g = Graph(m)
+
+    def sample(name, suffix, kind):
+        return g.node(unreal.MaterialExpressionTextureSampleParameter2D, parameter_name=name,
+                      texture=EAL.load_asset("%s/T_HW_Paint_%s" % (HARDWARE, suffix)), sampler_type=kind)
+    d = sample("AlbedoTex", "D", unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+    n = sample("NormalTex", "N", unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+    r = sample("MaskTex", "M", unreal.MaterialSamplerType.SAMPLERTYPE_MASKS)
+    vc = g.node(unreal.MaterialExpressionVertexColor)
+
+    def mul(a, ap, b, bp):
+        e = g.node(unreal.MaterialExpressionMultiply, x=-400)
+        MEL.connect_material_expressions(a, ap, e, "A")
+        MEL.connect_material_expressions(b, bp, e, "B")
+        return e
+    # plate-to-plate variation 0.80 .. 1.08, and grime gathers where the light does not reach
+    vary = g.node(unreal.MaterialExpressionLinearInterpolate, x=-600, const_a=0.80, const_b=1.08)
+    MEL.connect_material_expressions(vc, "B", vary, "Alpha")
+    shade = g.node(unreal.MaterialExpressionLinearInterpolate, x=-600, const_a=0.45, const_b=1.0)
+    MEL.connect_material_expressions(vc, "R", shade, "Alpha")
+    base = mul(mul(d, "RGB", g.vector("Tint", (0.8, 0.8, 0.8, 1)), ""), "", mul(vary, "", shade, ""), "")
+    MEL.connect_material_property(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    MEL.connect_material_property(n, "RGB", unreal.MaterialProperty.MP_NORMAL)
+    MEL.connect_material_property(r, "R", unreal.MaterialProperty.MP_ROUGHNESS)
+    MEL.connect_material_property(r, "G", unreal.MaterialProperty.MP_METALLIC)
+    MEL.connect_material_property(mul(vc, "R", r, "B"), "", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+    MEL.connect_material_property(mul(g.vector("Glow", (0, 0, 0, 0)), "", d, "RGB"), "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(m)
+    for look, (tex_set, tint) in HARDWARE_LOOKS.items():
+        mi = fresh_asset("MI_HW_" + look, HARDWARE, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
+        MEL.set_material_instance_parent(mi, m)
+        MEL.set_material_instance_vector_parameter_value(mi, "Tint", unreal.LinearColor(*tint, 1.0))
+        for param, suffix in (("AlbedoTex", "D"), ("NormalTex", "N"), ("MaskTex", "M")):
+            MEL.set_material_instance_texture_parameter_value(mi, param, EAL.load_asset("%s/T_HW_%s_%s" % (HARDWARE, tex_set, suffix)))
+        EAL.save_loaded_asset(mi)
+
+    m = fresh_material("M_Plume")
+    m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE)
+    m.set_editor_property("two_sided", True)
+    m.set_editor_property("disable_depth_test", True)
+    g = Graph(m)
+    behind = g.node(unreal.MaterialExpressionDivide, x=-700)
+    MEL.connect_material_expressions(g.node(unreal.MaterialExpressionSceneDepth), "", behind, "A")
+    MEL.connect_material_expressions(g.node(unreal.MaterialExpressionPixelDepth), "", behind, "B")
+    inputs = {
+        "Cam": g.camera_local(), "Pix": g.local_pos(), "Face": g.node(unreal.MaterialExpressionTwoSidedSign), "Behind": behind,
+        "Size": g.vector("Size", (6, 6, 40, 0)), "Spread": g.scalar("Spread", 0.05), "Diamonds": g.scalar("Diamonds", 0.0),
+        "Core": g.vector("Core", (1, 1, 1, 0)), "Outer": g.vector("Outer", (1, 0.5, 0.2, 0)),
+        "T": g.scalar("Seconds", 0.0), "Rough": g.scalar("Rough", 1.0),
+    }
+    c = g.custom("Plume.hlsl", list(inputs.keys()), unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    g.wire(c, inputs)
+    MEL.connect_material_property(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(m)
+    log("Built hardware materials")
 
 
 def build_galaxy_materials():
@@ -827,7 +928,7 @@ def import_audio():
     log("Imported audio")
 
 
-# ASTRO_SETUP=tables,textures,materials,audio,level,vehicles runs only those parts (default: all).
+# ASTRO_SETUP=tables,textures,materials,hardware,audio,level,vehicles runs only those parts (default: all).
 _ONLY = {p.strip() for p in os.environ.get("ASTRO_SETUP", "").split(",") if p.strip()}
 
 
@@ -853,6 +954,8 @@ if wanted("materials"):
     build_galaxy_materials()
     build_mission_materials()
     build_instances(surface, sun, rings, star_field)
+if wanted("hardware"):
+    build_hardware_materials()
 if wanted("audio"):
     import_audio()
 if wanted("level"):
