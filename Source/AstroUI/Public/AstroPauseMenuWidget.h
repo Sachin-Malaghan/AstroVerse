@@ -45,6 +45,8 @@ private:
     UFUNCTION() void OnMissionClicked();
     UFUNCTION() void OnSkyClicked();
     UFUNCTION() void OnSunClicked();
+    UFUNCTION() void OnEffectsClicked();
+    UFUNCTION() void OnMusicClicked();
     UFUNCTION() void OnHomeClicked();
     UFUNCTION() void OnSiteClicked();
     UFUNCTION() void OnClearSiteClicked();
@@ -55,6 +57,8 @@ private:
     UPROPERTY() TObjectPtr<UTextBlock> ExposureLabel;
     UPROPERTY() TObjectPtr<UTextBlock> SkyLabel;
     UPROPERTY() TObjectPtr<UTextBlock> SunLabel;
+    UPROPERTY() TObjectPtr<UTextBlock> EffectsLabel;
+    UPROPERTY() TObjectPtr<UTextBlock> MusicLabel;
     UPROPERTY() TObjectPtr<UTextBlock> CreditsText;
     UPROPERTY() TObjectPtr<UEditableTextBox> LatBox;
     UPROPERTY() TObjectPtr<UEditableTextBox> LonBox;

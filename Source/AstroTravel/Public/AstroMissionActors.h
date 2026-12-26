@@ -39,11 +39,17 @@ public:
     // Earliest separation time (end of the first stage, for piloted staging), or -1.
     double GetFirstSeparation() const;
 
+    // Launch tower on the platform: which way it stands from the rocket (rad, clockwise from north).
+    bool HasLaunchTower() const { return bLaunchTower; }
+    double GetTowerAzimuth() const { return TowerAzimuth; }
+
     void SetRocketTransform(const FVector& Base, const FQuat& Rotation);
     // Engine plumes by their burn windows at mission time T; Throttle scales them (0 = off).
     void SetThrust(double MissionTime, float Throttle, float VacuumFraction, double ExposureWhite);
     // Piloted ascent: engines burning before the first separation at Stage1Power, the rest at Stage2Power.
     void SetThrustByStage(float Stage1Power, float Stage2Power, float VacuumFraction, double ExposureWhite);
+    // Smoke trail of the engines burning at T: puff size (m) and whiteness. False if they burn clean.
+    bool GetTrail(double MissionTime, double& OutSizeM, float& OutWhiteness) const;
     // Pad (stays at the site).
     void SetPadTransform(const FVector& Base, const FQuat& Rotation);
     void SetPadVisible(bool bVisible);
@@ -74,12 +80,15 @@ private:
     int32 FindOrAddGroup(FName Name, double SeparateAt, const FVector& Push);
     UStaticMeshComponent* NewPart(USceneComponent* Parent, UStaticMesh* Mesh, const FVector& CentreM, const FVector& Scale, const FRotator& Rotation = FRotator::ZeroRotator);
     void BuildGenericPad(double DeckHeightM);
+    void BuildApron();
     void ApplyPlume(FPlume& P, float Power, float VacuumFraction, double ExposureWhite);
     // Visibility changes propagate to child plumes; put each back to whether it is burning.
     void RestorePlumes();
 
     UPROPERTY() TObjectPtr<USceneComponent> Root;
     UPROPERTY() TObjectPtr<USceneComponent> PadRoot;
+    bool bLaunchTower = false;
+    double TowerAzimuth = 0.0;
     UPROPERTY() TArray<TObjectPtr<UObject>> Keep; // components and MIDs created at runtime (GC roots)
     TArray<FGroup> Groups;
     TArray<FPlume> Plumes;

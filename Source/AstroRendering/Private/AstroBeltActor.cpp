@@ -188,7 +188,6 @@ void AAstroBeltActor::Tick(float DeltaSeconds)
     {
         Populate();
     }
-    SetActorLocationAndRotation(FVector::ZeroVector, FQuat::Identity);
 
     const double T = Sim->GetSimulation().GetSimSeconds();
     const FAstroVector3d Sun = Sim->GetSimulation().GetBodyState(Sim->GetRegistry().GetStarIndex()).Position;
@@ -205,8 +204,16 @@ void AAstroBeltActor::Tick(float DeltaSeconds)
         White = 1.2 * FMath::Pow(2.0, Rendering->GetEnvironment()->GetExposureEV100());
     }
 
-    for (int32 g = 0; g < Groups.Num(); ++g)
+    const FAstroVector3d Eye = Sim->EngineToSimPosition(Camera) - Sun;
+    const FVector Look = PC->PlayerCameraManager->GetCameraRotation().Vector();
+    const FMatrix Axes(Sim->SimToEngineDirection(FAstroVector3d(1, 0, 0)), Sim->SimToEngineDirection(FAstroVector3d(0, 1, 0)),
+        Sim->SimToEngineDirection(FAstroVector3d(0, 0, 1)), FVector::ZeroVector);
+    Views.SetNum(Groups.Num());
+    bool bRebuilt = false;
+    NextGroup = (NextGroup + 1) % FMath::Max(Groups.Num(), 1);
+    for (int32 Turn = 0; Turn < Groups.Num(); ++Turn)
     {
+        const int32 g = (NextGroup + Turn) % Groups.Num();
         if (Glows.IsValidIndex(g))
         {
             const double CameraSun = FMath::Max((Sim->EngineToSimPosition(Camera) - Sun).Length(), 1.0);
@@ -214,6 +221,26 @@ void AAstroBeltActor::Tick(float DeltaSeconds)
             const double Fade = FMath::Clamp(FMath::Pow(BeltPx / 220.0, 1.5), 0.0, 1.0);
             Glows[g]->SetVectorParameterValue(TEXT("Glow"), GroupColour[g] * static_cast<float>(GroupBrightness[g] * White * Fade * (1.0 - Daylight)));
         }
+        // Half a pixel of drift for an object 0.05 AU away; belt objects move at under 20 km/s.
+        FGroupView& View = Views[g];
+        const double Drift = (Eye - View.Eye).Length() + 2.0e4 * FMath::Abs(T - View.Time);
+        const bool bStale = View.RadPerPixel <= 0.0 || Drift > 0.05 * AstroConstants::AstronomicalUnit * RadPerPixel * 0.5
+            || FMath::Abs(RadPerPixel / View.RadPerPixel - 1.0) > 0.08;
+        // The dots are flat: turn them back to the camera once it has swung 15 degrees (in the sky's own frame).
+        const FVector LookThen = (View.Axes.GetTransposed() * Axes).TransformVector(View.Look);
+        // One group a frame when several are due, so fast travel and time-lapse stay smooth.
+        if ((!bStale && FVector::DotProduct(LookThen, Look) > 0.966) || (bRebuilt && View.RadPerPixel > 0.0))
+        {
+            Groups[g]->SetWorldLocationAndRotation(Camera, (View.Axes.GetTransposed() * Axes).ToQuat());
+            continue;
+        }
+        bRebuilt = true;
+        View.Time = T;
+        View.Eye = Eye;
+        View.Axes = Axes;
+        View.RadPerPixel = RadPerPixel;
+        View.Look = Look;
+        Groups[g]->SetWorldLocationAndRotation(Camera, FQuat::Identity);
         const TArray<int32>& Members = GroupMembers[g];
         Scratch.SetNumUninitialized(Members.Num());
         const double Pixels = GroupPixels[g];
@@ -231,8 +258,8 @@ void AAstroBeltActor::Tick(float DeltaSeconds)
             const FVector Location = Sim->SimToScaledEnginePosition(Pos);
             // Constant on-screen size: the engine plane is 100 units across.
             const double Size = FVector::Dist(Location, Camera) * RadPerPixel * Pixels / 100.0;
-            Scratch[k] = FTransform(Facing, Location, FVector(Size));
+            Scratch[k] = FTransform(Facing, Location - Camera, FVector(Size));
         }, EParallelForFlags::None);
-        Groups[g]->BatchUpdateInstancesTransforms(0, Scratch, false, true, true);
+        Groups[g]->BatchUpdateInstancesTransforms(0, Scratch, false /* relative to the camera */, true, true);
     }
 }

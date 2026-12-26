@@ -82,7 +82,7 @@ void AAstroBody::Tick(float DeltaSeconds)
         : CVarAstroDebugRadiusScale.GetValueOnGameThread();
 
     // Oblate spheroid: equatorial radius on local X/Y, polar on local Z (the body's north pole).
-    const double Scale = RenderScaleFactor * DebugScale * 100.0 / MeshRadiusCm;
+    const double Scale = RenderScaleFactor * DebugScale * BackdropScale * 100.0 / MeshRadiusCm;
     SetActorLocationAndRotation(Location, Rotation);
     SetActorScale3D(FVector(Definition->EquatorialRadiusMeters, Definition->EquatorialRadiusMeters, Definition->PolarRadiusMeters) * Scale);
     OnRenderTransformUpdated(RenderScaleFactor);

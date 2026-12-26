@@ -98,8 +98,8 @@ namespace
     {
         switch (Kind)
         {
-        case EAstroPlumeKind::Solid:      return { FLinearColor(1.0f, 0.82f, 0.55f), 1.6f, FLinearColor(1.0f, 0.95f, 0.85f), 3.0f, 34.0f, 3.2f };
-        case EAstroPlumeKind::Kerolox:    return { FLinearColor(1.0f, 0.55f, 0.2f), 1.0f, FLinearColor(1.0f, 0.88f, 0.65f), 2.6f, 26.0f, 3.0f };
+        case EAstroPlumeKind::Solid:      return { FLinearColor(1.0f, 0.74f, 0.42f), 2.6f, FLinearColor(1.0f, 0.93f, 0.8f), 5.0f, 40.0f, 4.4f };
+        case EAstroPlumeKind::Kerolox:    return { FLinearColor(1.0f, 0.5f, 0.16f), 2.1f, FLinearColor(1.0f, 0.86f, 0.6f), 4.5f, 40.0f, 5.0f };
         case EAstroPlumeKind::Hydrolox:   return { FLinearColor(0.65f, 0.72f, 1.0f), 0.35f, FLinearColor(0.9f, 0.85f, 1.0f), 1.3f, 12.0f, 2.2f };
         default:                          return { FLinearColor(1.0f, 0.45f, 0.2f), 0.6f, FLinearColor(1.0f, 0.72f, 0.45f), 1.5f, 18.0f, 2.6f };
         }
@@ -225,6 +225,8 @@ bool AAstroRocketActor::BuildVehicle(FName Vehicle)
 
     // Pad: the vehicle's platform mesh, or our generic deck, pedestal and tower.
     UStaticMesh* PadMesh = Row->PadMesh.IsEmpty() ? nullptr : LoadObject<UStaticMesh>(nullptr, *Row->PadMesh);
+    TowerAzimuth = FMath::DegreesToRadians(Row->PadYawDeg); // the platform's tower stands on its +X side
+    bLaunchTower = PadMesh != nullptr;
     if (PadMesh)
     {
         NewPart(PadRoot, PadMesh, FVector::ZeroVector, FVector::OneVector, FRotator(0, Row->PadYawDeg, 0));
@@ -233,8 +235,50 @@ bool AAstroRocketActor::BuildVehicle(FName Vehicle)
     {
         BuildGenericPad(Row->PadDeckHeightM);
     }
+    BuildApron();
     ApplyColours(this, PendingColours);
     return true;
+}
+
+bool AAstroRocketActor::GetTrail(double MissionTime, double& OutSizeM, float& OutWhiteness) const
+{
+    double Area = 0.0, Whiteness = 0.0;
+    for (const FPlume& P : Plumes)
+    {
+        const EAstroPlumeKind Kind = static_cast<EAstroPlumeKind>(P.Kind);
+        if (MissionTime < P.Start || MissionTime >= P.End || Kind == EAstroPlumeKind::Hydrolox)
+        {
+            continue;
+        }
+        // Solids leave a thick white trail; kerosene a thinner, sootier one.
+        const double A = P.RadiusM * P.RadiusM * (Kind == EAstroPlumeKind::Solid ? 1.0 : 0.35);
+        Area += A;
+        Whiteness += A * (Kind == EAstroPlumeKind::Solid ? 1.0 : 0.45);
+    }
+    OutSizeM = 4.5 * FMath::Sqrt(Area);
+    OutWhiteness = Area > 0.0 ? static_cast<float>(Whiteness / Area) : 1.0f;
+    return Area > 0.1;
+}
+
+void AAstroRocketActor::BuildApron()
+{
+    // Concrete hardstand under the platform, reaching below any unevenness of the ground, with the
+    // crawlerway leading off and floodlight masts at the corners.
+    const FShapes S = LoadShapes();
+    const FLinearColor Concrete(0.46f, 0.45f, 0.42f), Road(0.30f, 0.28f, 0.25f), Mast(0.5f, 0.5f, 0.52f);
+    auto Add = [this](UStaticMesh* Mesh, const FVector& CentreM, const FVector& SizeM, const FLinearColor& Colour)
+    {
+        PendingColours.Emplace(NewPart(PadRoot, Mesh, CentreM, SizeM), Colour);
+    };
+    Add(S.Cylinder, FVector(0, 0, -9.0), FVector(230.0, 230.0, 18.0), Concrete);
+    Add(S.Cylinder, FVector(0, 0, -9.6), FVector(270.0, 270.0, 17.0), Road);
+    Add(S.Cube, FVector(0, 0, 0.06), FVector(26.0, 150.0, 0.1), FLinearColor(0.12f, 0.11f, 0.1f)); // scorched flame path
+    Add(S.Cube, FVector(320.0, 0, -9.7), FVector(420.0, 40.0, 17.0), Road);
+    for (int32 k = 0; k < 4; ++k)
+    {
+        const double A = k * UE_HALF_PI + UE_PI / 4.0;
+        Add(S.Cylinder, FVector(FMath::Cos(A) * 96.0, FMath::Sin(A) * 96.0, 70.0), FVector(1.1, 1.1, 140.0), Mast); // lightning masts
+    }
 }
 
 void AAstroRocketActor::BuildGenericPad(double DeckHeightM)

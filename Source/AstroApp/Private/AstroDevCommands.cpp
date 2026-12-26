@@ -1,5 +1,8 @@
 // Developer commands for scripted validation runs (screenshots, camera aim). See CLAUDE.md Phase 4.
 #include "HAL/IConsoleManager.h"
+#include "Engine/GameViewportClient.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Widgets/SViewport.h"
 #include "AstroSimulationSubsystem.h"
 #include "AstroPawnBase.h"
 #include "AstroPlayerController.h"
@@ -41,6 +44,37 @@ namespace
             Pawn->StopOrbiting(); // an explicit camera placement wins over the orbit camera
         }
     }
+
+    // A mouse click at game-window pixels, sent through the UI like a real one (the OS cursor stays put).
+    FAutoConsoleCommandWithWorldAndArgs GAstroCmdClick(
+        TEXT("astro.Debug.Click"), TEXT("astro.Debug.Click <x> <y>: click there (UI first, then the sky)"),
+        FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+        {
+            AAstroPlayerController* PC = World ? Cast<AAstroPlayerController>(World->GetFirstPlayerController()) : nullptr;
+            UGameViewportClient* View = World ? World->GetGameViewport() : nullptr;
+            const TSharedPtr<SWindow> Window = View ? View->GetWindow() : nullptr;
+            const TSharedPtr<SViewport> Viewport = View ? View->GetGameViewportWidget() : nullptr;
+            if (!PC || !Window || !Viewport || Args.Num() < 2)
+            {
+                return;
+            }
+            const FVector2D Pixel(FCString::Atof(*Args[0]), FCString::Atof(*Args[1]));
+            const FVector2D At = FVector2D(Viewport->GetTickSpaceGeometry().GetAbsolutePosition()) + Pixel;
+            FSlateApplication& Slate = FSlateApplication::Get();
+            const FWidgetPath Path = Slate.LocateWindowUnderMouse(At, { Window.ToSharedRef() }, true);
+            const bool bOnUI = Path.IsValid() && Path.GetLastWidget() != StaticCastSharedPtr<SWidget>(Viewport);
+            UE_LOG(LogTemp, Display, TEXT("astro.Debug.Click %.0f %.0f -> %s"), Pixel.X, Pixel.Y, bOnUI ? *Path.GetLastWidget()->ToString() : TEXT("the sky"));
+            if (!bOnUI)
+            {
+                PC->ClickAt(Pixel);
+                return;
+            }
+            const TSet<FKey> None, Left = { EKeys::LeftMouseButton };
+            const FModifierKeysState Keys;
+            Slate.RoutePointerMoveEvent(Path, FPointerEvent(0, At, At - FVector2D(1, 0), None, EKeys::Invalid, 0, Keys), false);
+            Slate.RoutePointerDownEvent(Path, FPointerEvent(0, At, At, Left, EKeys::LeftMouseButton, 0, Keys));
+            Slate.RoutePointerUpEvent(Path, FPointerEvent(0, At, At, None, EKeys::LeftMouseButton, 0, Keys));
+        }));
 
     // e.g. astro.Debug.DelayedExec 5 HighResShot 1920x1080 -- lets -ExecCmds script a timed run.
     FAutoConsoleCommandWithWorldAndArgs GAstroCmdDelayedExec(
@@ -316,6 +350,13 @@ namespace
         {
             AAstroPawnBase* Pawn = World && World->GetFirstPlayerController() ? Cast<AAstroPawnBase>(World->GetFirstPlayerController()->GetPawn()) : nullptr;
             if (Pawn && Args.Num() > 0) { Pawn->AddZoomSteps(FCString::Atof(*Args[0])); }
+        }));
+
+    FAutoConsoleCommandWithWorld GAstroCmdStargaze(
+        TEXT("astro.Stargaze"), TEXT("Stand on Mauna Kea at 21:30 tonight with the constellations on"),
+        FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+        {
+            if (AAstroPlayerController* PC = World ? Cast<AAstroPlayerController>(World->GetFirstPlayerController()) : nullptr) { PC->Stargaze(); }
         }));
 
     FAutoConsoleCommandWithWorldAndArgs GAstroCmdStarFace(

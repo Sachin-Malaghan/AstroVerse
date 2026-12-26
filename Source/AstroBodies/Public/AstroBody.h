@@ -53,6 +53,9 @@ public:
     // Set by AstroActivation: false for Dormant, true for Ambient/Active. Subclasses and
     // AstroRendering components scale their cost off this.
     void SetHighDetail(bool bInHighDetail);
+    // Draws the body slightly smaller, just beneath close-range terrain that replaces its surface.
+    void SetBackdrop(bool bBackdrop) { BackdropScale = bBackdrop ? 0.997 : 1.0; }
+    double BackdropScale = 1.0;
     bool IsHighDetail() const { return bHighDetail; }
 
     virtual void Tick(float DeltaSeconds) override;

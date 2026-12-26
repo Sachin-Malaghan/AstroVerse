@@ -2,6 +2,7 @@
 #include "AstroMissionSubsystem.h"
 #include "AstroGeodesy.h"
 #include "AstroMissionActors.h"
+#include "AstroLaunchSmokeActor.h"
 #include "AstroInterstellarSubsystem.h"
 #include "AstroVehicleData.h"
 #include "Engine/DirectionalLight.h"
@@ -115,7 +116,7 @@ namespace
         {
             if (UAstroMissionSubsystem* Mission = UAstroMissionSubsystem::Get(World); Mission && Args.Num() > 0)
             {
-                Mission->VoyageTo(FName(*Args[0]));
+                Mission->VoyageTo(FName(*FString::Join(Args, TEXT(""))));
             }
         }));
 
@@ -497,6 +498,33 @@ bool UAstroMissionSubsystem::Launch(FName InDestination, double LatDeg, double L
         }
     }
     SpawnShip();
+    Smoke = GetWorld()->SpawnActor<AAstroLaunchSmokeActor>();
+    if (Smoke.IsValid())
+    {
+        Smoke->SetSite(SiteUp * (GroundRadius + 2.0), SiteUp, SiteEast, SiteNorth);
+    }
+    // Film the sunlit side: a rocket shot against the Sun is a silhouette.
+    {
+        const FAstroVector3d Sun = Def.GetOrientationAt(Sim->GetSimulation().GetSimSeconds()).Transposed()
+            * (Sim->GetSimulation().GetBodyState(Sim->GetRegistry().GetStarIndex()).Position - Sim->GetSimulation().GetBodyState(Earth).Position).Normalized();
+        FAstroVector3d Flat = Sun - SiteUp * Sun.Dot(SiteUp);
+        Flat = Flat.Length() > 0.05 ? Flat.Normalized() : SiteNorth;
+        const FAstroVector3d Across = SiteUp.Cross(Flat);
+        const double UpRange = Across.Dot(SiteEast) > 0.0 ? -1.0 : 1.0;
+        const FAstroVector3d Tower = Rocket->HasLaunchTower()
+            ? SiteNorth * FMath::Cos(Rocket->GetTowerAzimuth()) + SiteEast * FMath::Sin(Rocket->GetTowerAzimuth()) : FAstroVector3d();
+        // 37 deg off the Sun, up-range - or as near to that as leaves the tower out of the way.
+        for (const double Deg : { 37.0, -37.0, 65.0, -65.0, 90.0, -90.0 })
+        {
+            const double A = FMath::DegreesToRadians(Deg);
+            CameraSide = (Flat * FMath::Cos(A) + Across * (UpRange * FMath::Sin(A))).Normalized();
+            if (CameraSide.Dot(Tower) < 0.5)
+            {
+                break;
+            }
+        }
+        ChaseSide = Sun.Dot(SiteEast.Cross(SiteUp)) >= 0.0 ? 1.0 : -1.0;
+    }
 
     Destination = InDestination;
     Status = FAstroMissionStatus();
@@ -541,6 +569,8 @@ void UAstroMissionSubsystem::Abort()
 {
     if (Rocket.IsValid()) { Rocket->Destroy(); }
     if (Ship.IsValid()) { Ship->Destroy(); }
+    if (Smoke.IsValid()) { Smoke->Destroy(); }
+    Smoke.Reset();
     if (Earthshine.IsValid()) { Earthshine->Destroy(); }
     Earthshine.Reset();
     Rocket.Reset();
@@ -945,7 +975,8 @@ void UAstroMissionSubsystem::Tick(float DeltaTime)
     const FAstroVector3d RocketMid = CapsuleBase + LocalToBF(Turn.RotateVector(MidLocal));
     const double K = FMath::Clamp(VehicleHeight / 62.0, 0.8, 1.8); // camera distances scale with the vehicle
     FAstroVector3d Cam, Look;
-    const FAstroVector3d GroundCam = SiteUp * (GroundRadius + 20.0) + SiteNorth * (240.0 * K) - SiteEast * (80.0 * K);
+    const FAstroVector3d GroundCam = SiteUp * (GroundRadius + 9.0) + CameraSide * (290.0 * K);
+    const FAstroVector3d ChaseAcross = Side * (Side.Dot(SiteEast.Cross(SiteUp)) >= 0.0 ? ChaseSide : -ChaseSide);
     if (Status.Phase == EAstroMissionPhase::Countdown)
     {
         Cam = GroundCam;
@@ -954,7 +985,7 @@ void UAstroMissionSubsystem::Tick(float DeltaTime)
     else if (Status.Phase == EAstroMissionPhase::Ascent)
     {
         const double PullBack = (bStageSeparated && MissionTime < FirstSep + 40.0 ? 110.0 : 55.0) * K;
-        const FAstroVector3d Chase = RocketMid - Axis * PullBack + Side * (140.0 * K) + LocalUp * (25.0 * K);
+        const FAstroVector3d Chase = RocketMid - Axis * PullBack + ChaseAcross * (140.0 * K) + LocalUp * (25.0 * K);
         const double Blend = FMath::SmoothStep(8.0, 16.0, RealSinceLiftoff);
         // Ground camera first (the vehicle clears the tower), then a chase camera.
         Cam = GroundCam + (Chase - GroundCam) * Blend;
@@ -1039,7 +1070,36 @@ void UAstroMissionSubsystem::Tick(float DeltaTime)
     }
     else
     {
-        Rocket->SetThrust(MissionTime, Status.Phase == EAstroMissionPhase::Ascent ? 1.0f : 0.0f, Vacuum, White);
+        // Main engines light a few seconds early, as real ones do, and hold the vehicle down.
+        const bool bHeld = Status.Phase == EAstroMissionPhase::Countdown && MissionTime > -3.0;
+        Rocket->SetThrust(bHeld ? 0.01 : MissionTime, bHeld ? static_cast<float>((MissionTime + 3.0) / 3.0) : Status.Phase == EAstroMissionPhase::Ascent ? 1.0f : 0.0f, Vacuum, White);
+    }
+    if (Smoke.IsValid())
+    {
+        const float Dt = GetWorld()->GetDeltaSeconds();
+        const double Lit = Status.Phase == EAstroMissionPhase::Countdown ? FMath::Clamp((MissionTime + 3.0) / 2.0, 0.0, 1.0)
+                         : Status.Phase == EAstroMissionPhase::Ascent ? FMath::Clamp(1.0 - Altitude / 420.0, 0.0, 1.0) : 0.0;
+        Smoke->EmitGround(Dt, static_cast<float>(Lit));
+        double TrailSize = 0.0;
+        float TrailWhite = 1.0f;
+        if (Status.Phase == EAstroMissionPhase::Ascent && Altitude < 60000.0 && Rocket->GetTrail(MissionTime, TrailSize, TrailWhite))
+        {
+            Smoke->EmitTrail(CapsuleBase - Axis * (TrailSize * 3.0), Axis * -1.0, TrailSize, Altitude, TrailWhite);
+        }
+        else
+        {
+            Smoke->BreakTrail();
+        }
+        const int32 StarIndex = Sim->GetRegistry().GetStarIndex();
+        const FAstroVector3d ToSunBF = Sim->GetRegistry().Get(Earth).GetOrientationAt(Sim->GetSimulation().GetSimSeconds()).Transposed()
+            * (Sim->GetSimulation().GetBodyState(StarIndex).Position - Sim->GetSimulation().GetBodyState(Earth).Position).Normalized();
+        const double Elevation = ToSunBF.Dot(LocalUp);
+        const double SunLux = 128000.0 * FMath::SmoothStep(-0.05, 0.35, Elevation + Altitude / 200000.0);
+        if (const AActor* View = ViewActorOf(GetWorld()))
+        {
+            Smoke->UpdatePuffs(Dt, [&](const FAstroVector3d& P) { return ToEngine(Sim, P); }, View->GetActorLocation(), View->GetActorRotation(),
+                Sim->SimToEngineDirection(BodyFixedDirToSim(Sim, ToSunBF)).GetSafeNormal(), SunLux, SunLux * 0.07 * FMath::Exp(-Altitude / 12000.0), White);
+        }
     }
 
     Ship->SetActorHiddenInGame(Status.Phase < EAstroMissionPhase::Coast);

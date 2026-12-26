@@ -42,6 +42,8 @@ public:
 };
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnAstroBodyRequested, FName);
+// "Tour", "Stargaze" - the same commands as the pause menu.
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnAstroHUDCommand, FName);
 // Mission panel: destination and whether you pilot it.
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnAstroMissionRequested, FName /*Destination*/, bool /*bPilot*/, FName /*Vehicle*/);
 
@@ -69,6 +71,8 @@ public:
 
     // The body list asks for a body (select + fly into orbit); AstroApp acts on it.
     FOnAstroBodyRequested OnBodyRequested;
+    FOnAstroHUDCommand OnCommand;
+    void CloseWelcome();
     FOnAstroMissionRequested OnMissionRequested;
     void ToggleMissionPanel() { OnMissionButtonClicked(); }
     void RequestBody(FName BodyID) { OnBodyRequested.Broadcast(BodyID); }
@@ -94,11 +98,28 @@ private:
     void UpdateStars();
     bool UpdateStarFacts();
     int32 SelectedStarIndex() const;
+    // World to viewport pixels with the frame's view matrix, worked out once: the engine's
+    // ProjectWorldLocationToScreen rebuilds it on every call, and the HUD projects thousands of points.
+    void CacheProjection();
+    bool Project(const FVector& World, FVector2D& OutScreen) const;
+    FMatrix ViewProjection = FMatrix::Identity;
+    FIntRect ViewRect;
+    // Bodies big enough in the sky to hide what is behind them (the ground underfoot included).
+    struct FBlocker { FAstroVector3d Direction; double Distance = 0.0, CosRadius = 0.0; };
+    TArray<FBlocker> Blockers;
+    bool IsBlocked(const FAstroVector3d& Direction, double Distance) const;
     bool ProjectStar(int32 Index, FVector2D& OutScreen, double* OutMagnitude = nullptr) const;
     FString InterstellarText() const;
     UPROPERTY() TArray<TObjectPtr<UTextBlock>> StarLabels;
     mutable FName StarCardFor;
     mutable FAstroStarSystemInfo StarCard;
+    // The opening screen: ways to begin. Any choice (or Esc) closes it.
+    void BuildWelcome();
+    UFUNCTION() void OnWelcomeJourney();
+    UFUNCTION() void OnWelcomeStargaze();
+    UFUNCTION() void OnWelcomeTour();
+    UFUNCTION() void OnWelcomeExplore();
+    UPROPERTY() TObjectPtr<UBorder> Welcome;
     UFUNCTION() void OnMissionScopeClicked();
     UPROPERTY() TObjectPtr<UTextBlock> MissionScopeText;
     UPROPERTY() TObjectPtr<UWidget> MissionScopeButton;

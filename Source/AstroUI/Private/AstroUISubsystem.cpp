@@ -54,6 +54,7 @@ void UAstroUISubsystem::Create(APlayerController* PC, bool bVR)
 
     HUD = CreateWidget<UAstroHUDWidget>(PC, UAstroHUDWidget::StaticClass());
     HUD->SetFacts(&Facts);
+    HUD->OnCommand.AddWeakLambda(this, [this](FName Command) { OnCommand.Broadcast(Command); });
     HUD->OnBodyRequested.AddWeakLambda(this, [this](FName Body) { OnBodyRequested.Broadcast(Body); });
     HUD->OnMissionRequested.AddWeakLambda(this, [this](FName Body, bool bPilot, FName Vehicle) { OnMissionRequested.Broadcast(Body, bPilot, Vehicle); });
     HUD->SetCompact(bVR);
@@ -89,7 +90,6 @@ void UAstroUISubsystem::Create(APlayerController* PC, bool bVR)
     {
         Domains->OnDomainChanged.AddDynamic(this, &UAstroUISubsystem::HandleDomainChanged);
     }
-    ShowToast(TEXT("Welcome to AstroVerse.  Click a body to select it, T to travel there.  F1 for controls."));
 }
 
 void UAstroUISubsystem::SetSelectedBody(FName BodyID)
@@ -167,6 +167,7 @@ void UAstroUISubsystem::ToggleMenu()
     bMenuOpen = !bMenuOpen;
     if (bMenuOpen)
     {
+        if (HUD) { HUD->CloseWelcome(); }
         Menu->AddToViewport(10);
         FInputModeGameAndUI Mode;
         Mode.SetWidgetToFocus(Menu->TakeWidget());

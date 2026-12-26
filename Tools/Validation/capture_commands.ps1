@@ -17,7 +17,7 @@ $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $ShotDir = Join-Path $Repo "Saved\Screenshots\WindowsEditor"
 Get-ChildItem "$ShotDir\*.png" -ErrorAction SilentlyContinue | Remove-Item
 
-$cmds = @($Setup -split ";" | Where-Object { $_ })
+$cmds = @("astro.UI.Welcome 0") + @($Setup -split ";" | Where-Object { $_ })
 $t = 4.0
 foreach ($shot in ($Shots -split '\|')) {
     # Stagger commands within a shot so each sees the previous one's effect (next frame).

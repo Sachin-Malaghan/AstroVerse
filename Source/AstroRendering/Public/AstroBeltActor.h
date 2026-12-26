@@ -54,5 +54,18 @@ private:
     TArray<FBeltObject> Objects;
     TArray<TArray<int32>> GroupMembers;
     TArray<FTransform> Scratch;
+
+    // What each group's instances were last computed for: they are rebuilt only when something would
+    // visibly move, and in between the whole group is carried along with the camera.
+    struct FGroupView
+    {
+        double Time = 0.0;
+        FAstroVector3d Eye; // relative to the star
+        FMatrix Axes = FMatrix::Identity;
+        double RadPerPixel = 0.0;
+        FVector Look = FVector::ForwardVector;
+    };
+    TArray<FGroupView> Views;
+    int32 NextGroup = 0;
     bool bPopulated = false;
 };

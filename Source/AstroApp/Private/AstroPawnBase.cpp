@@ -399,6 +399,13 @@ void AAstroPawnBase::OnTelescope(const FInputActionValue& Value) { TelescopeAxis
 void AAstroPawnBase::OnTelescopeCompleted(const FInputActionValue& Value) { TelescopeAxis = 0.0f; }
 void AAstroPawnBase::OnTelescopeReset(const FInputActionValue& Value) { TelescopeFOV = BaseFOV; }
 
+void AAstroPawnBase::PutTelescopeAway()
+{
+    TelescopeAxis = 0.0f;
+    TelescopeFOV = BaseFOV;
+    ApplyTelescope(0.0f);
+}
+
 void AAstroPawnBase::ApplyTelescope(float DeltaSeconds)
 {
     UCameraComponent* Camera = FindComponentByClass<UCameraComponent>();
@@ -457,6 +464,7 @@ void AAstroPawnBase::Tick(float DeltaSeconds)
     if (UAstroMissionSubsystem* Mission = UAstroMissionSubsystem::Get(this); Mission && Mission->IsControllingCamera())
     {
         const FVector2D MissionLook = Input.ConsumeLook();
+        PutTelescopeAway(); // directed shots are framed for the normal lens
         if (Mission->IsPiloting())
         {
             Mission->SetPilotInput(Input.MoveAxis, MissionLook, Input.bBoost);
@@ -483,6 +491,7 @@ void AAstroPawnBase::Tick(float DeltaSeconds)
     if (UAstroTravelSubsystem* Travel = UAstroTravelSubsystem::Get(this); Travel && Travel->IsTravelling())
     {
         const FVector2D Look = Input.ConsumeLook();
+        PutTelescopeAway();
         if (Travel->GetActiveStyle() == EAstroTravelStyle::RealFlight)
         {
             Travel->SetPilotInput(static_cast<float>(Input.MoveAxis.X), FVector2D::ZeroVector);

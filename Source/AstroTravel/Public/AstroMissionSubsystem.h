@@ -118,6 +118,9 @@ private:
 
     TWeakObjectPtr<AAstroRocketActor> Rocket;
     TWeakObjectPtr<AAstroRingShipActor> Ship;
+    TWeakObjectPtr<class AAstroLaunchSmokeActor> Smoke;
+    FAstroVector3d CameraSide;    // horizontal, toward the sunlit side of the pad
+    double ChaseSide = 1.0;       // which side of the flight path the chase camera takes
     // Earthshine: sunlight reflected by the Earth below (albedo 0.3), lighting the vehicles'
     // Earth-facing sides in low orbit. Only affects lit meshes (bodies use their own shading).
     TWeakObjectPtr<class ADirectionalLight> Earthshine;

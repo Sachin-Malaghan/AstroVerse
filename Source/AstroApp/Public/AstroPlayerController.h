@@ -28,6 +28,8 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "Astro|Selection")
     // The catalogue star under a screen position, as a system ID (FAstroStarSystems); None if none is visible there.
+    // A click on the sky at viewport pixels: select, or fly to on a double click.
+    void ClickAt(FVector2D ScreenPosition);
     FName FindStarAtScreen(FVector2D ScreenPosition, float MaxPixels = 14.0f) const;
     void SelectBody(FName BodyID);
 
@@ -37,6 +39,8 @@ public:
     // Stand at a place on a body (GPS-style latitude, east longitude) with its sun data and
     // sun-path overlay; UtcOffsetHours sets the local clock (e.g. 5.5 for India).
     void GoToSite(FName Body, double LatDeg, double LonDeg, double UtcOffsetHours, const FString& Name);
+    // Tonight's sky from a dark mountain top, on foot, constellations on.
+    void Stargaze();
     void ClearSite();
 
     // Crewed mission: rocket from the active Earth site (else Sriharikota) to Destination.

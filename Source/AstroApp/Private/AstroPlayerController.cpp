@@ -100,6 +100,10 @@ void AAstroPlayerController::HandleUICommand(FName Command)
     {
         ClearSite();
     }
+    else if (Command == TEXT("Stargaze"))
+    {
+        Stargaze();
+    }
     else if (Command == TEXT("Mission"))
     {
         StartMission(NAME_None); // the destination is chosen in Earth orbit
@@ -189,6 +193,38 @@ void AAstroPlayerController::StartMission(FName Destination, bool bPiloted, FNam
     if (UAstroMissionSubsystem* Mission = UAstroMissionSubsystem::Get(this))
     {
         Mission->Launch(Destination, Lat, Lon, Name, bPiloted, Vehicle);
+    }
+}
+
+void AAstroPlayerController::Stargaze()
+{
+    // Mauna Kea, Hawaii (4,200 m, home of a dozen great telescopes), 21:30 local, 1.5 h after dusk.
+    constexpr double Lat = 19.8207, Lon = -155.4681, Zone = -10.0;
+    AAstroPawnBase* Viewer = Cast<AAstroPawnBase>(GetPawn());
+    UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
+    UTimeController* Time = UTimeController::Get(this);
+    if (!Viewer || !Sim || !Sim->IsReady() || !Time)
+    {
+        return;
+    }
+    if (!Sim->IsHomeSystem())
+    {
+        Viewer->GoHome();
+    }
+    const FDateTime Local = Time->GetSimulatedDateTime() + FTimespan::FromHours(Zone);
+    Time->JumpToDateTime(FDateTime(Local.GetYear(), Local.GetMonth(), Local.GetDay(), 21, 30) - FTimespan::FromHours(Zone));
+    Time->SetTimeScale(1.0);
+    Time->Play();
+    GoToSite(TEXT("Earth"), Lat, Lon, Zone, TEXT("Mauna Kea, Hawaii"));
+    ClearSite(); // the compass and sun paths would only be in the way
+    Viewer->SetWalkView(150.0, 38.0);
+    if (IConsoleVariable* Figures = IConsoleManager::Get().FindConsoleVariable(TEXT("astro.UI.Constellations")))
+    {
+        Figures->Set(1, ECVF_SetByCode);
+    }
+    if (UAstroUISubsystem* UI = UAstroUISubsystem::Get(this))
+    {
+        UI->ShowToast(TEXT("Mauna Kea, 9:30 pm. Drag to look around, click a star for its story, hold Z for the telescope. ] speeds up the night."), 14.0f);
     }
 }
 
@@ -427,10 +463,15 @@ void AAstroPlayerController::OnSelectReleased(const FInputActionValue& Value)
     {
         return; // that was a drag
     }
-    FName Under = FindBodyAtScreen(FVector2D(X, Y));
+    ClickAt(FVector2D(X, Y));
+}
+
+void AAstroPlayerController::ClickAt(FVector2D ScreenPosition)
+{
+    FName Under = FindBodyAtScreen(ScreenPosition);
     if (Under.IsNone())
     {
-        Under = FindStarAtScreen(FVector2D(X, Y));
+        Under = FindStarAtScreen(ScreenPosition);
     }
     const double Now = FPlatformTime::Seconds();
     const bool bDouble = !Under.IsNone() && Under == LastClickBody && Now - LastClickTime < 0.4;

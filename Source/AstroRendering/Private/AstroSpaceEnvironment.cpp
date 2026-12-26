@@ -33,6 +33,7 @@ void AAstroSpaceEnvironment::SetMilkyWayMode(int32 Mode)
     CVarAstroMilkyWayMode->Set(Mode, ECVF_SetByCode);
 }
 
+static TAutoConsoleVariable<float> CVarAstroDaylightLift(TEXT("astro.Render.DaylightLift"), 1.1f, TEXT("Extra exposure (stops) under a sunlit sky."));
 static TAutoConsoleVariable<float> CVarAstroSkyAerialScale(TEXT("astro.Sky.AerialScale"), 1.0f, TEXT("Multiplier on aerial perspective (haze over lit ground)."));
 
 bool AAstroSpaceEnvironment::IsMilkyWayGuideOn()
@@ -148,6 +149,8 @@ void AAstroSpaceEnvironment::Tick(float DeltaSeconds)
     // EV ~24 in FP16; skimming the Sun reaches 27. Cap it: only within ~0.1 AU of the Sun
     // does anything read brighter than it would, and the cinematic Sun is exposure-relative.
     TargetEV = FMath::Min(TargetEV, 23.5);
+    // Inside an atmosphere by day, expose for the sky and shadows as well as the sunlit ground.
+    TargetEV -= CVarAstroDaylightLift.GetValueOnGameThread() * Daylight;
     if (!bExposureInitialized)
     {
         CurrentEV100 = TargetEV;

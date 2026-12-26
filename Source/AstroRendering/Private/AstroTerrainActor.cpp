@@ -343,7 +343,7 @@ void AAstroTerrainActor::SetBodySphereHidden(int32 BodyIndex, bool bHide)
     const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
     if (AAstroBody* Body = Sim ? Sim->GetBodyActor(BodyIndex) : nullptr)
     {
-        Body->BodyMesh->SetVisibility(!bHide);
+        Body->SetBackdrop(bHide);
     }
 }
 

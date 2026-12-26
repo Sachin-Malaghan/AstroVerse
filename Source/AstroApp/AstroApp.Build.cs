@@ -25,7 +25,7 @@ public class AstroApp : ModuleRules
             "AstroUI"
         });
 
-        PrivateDependencyModuleNames.AddRange(new string[] { });
+        PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" }); // astro.Debug.Click
 
         // Layer rule: this module may only depend on modules in its own
         // architecture layer or below (see CLAUDE.md). Do not add a

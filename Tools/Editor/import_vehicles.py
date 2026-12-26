@@ -85,6 +85,24 @@ def import_meshes(force=False):
             log("%s  bounds cm (%.0f %.0f %.0f) .. (%.0f %.0f %.0f)" % (target, b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z))
 
 
+def keep_full_detail():
+    """Nanite where the GPU has it; elsewhere the fallback mesh is what you see, so it must be the real one
+    (the default fallback is decimated: torn hull panels on SM5 cards)."""
+    for path in EAL.list_assets("/Game/Vehicles", recursive=True):
+        mesh = EAL.load_asset(path)
+        if not isinstance(mesh, unreal.StaticMesh):
+            continue
+        settings = mesh.get_editor_property("nanite_settings")
+        before = mesh.get_num_triangles(0)
+        if settings.get_editor_property("enabled") and settings.get_editor_property("fallback_percent_triangles") < 1.0 \
+                or settings.get_editor_property("fallback_target") != unreal.NaniteFallbackTarget.PERCENT_TRIANGLES:
+            settings.set_editor_property("fallback_target", unreal.NaniteFallbackTarget.PERCENT_TRIANGLES)
+            settings.set_editor_property("fallback_percent_triangles", 1.0)
+            mesh.set_editor_property("nanite_settings", settings)
+            EAL.save_loaded_asset(mesh)
+        print("DETAIL %s nanite=%s %d -> %d triangles" % (mesh.get_name(), settings.get_editor_property("enabled"), before, mesh.get_num_triangles(0)))
+
+
 def import_tables():
     base = os.path.join(PROJECT_CONTENT, "Vehicles", "DataTables")
     for name, struct in (("DT_Vehicles", "AstroVehicleRow"), ("DT_VehicleParts", "AstroVehiclePartRow"),
@@ -93,5 +111,6 @@ def import_tables():
 
 
 import_meshes(force=os.environ.get("ASTRO_REIMPORT_VEHICLES") == "1")
+keep_full_detail()
 import_tables()
 log("Done")

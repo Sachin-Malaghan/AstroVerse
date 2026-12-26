@@ -2,6 +2,7 @@
 // the interstellar flight instruments. See CLAUDE.md "Interstellar".
 #include "AstroHUDWidget.h"
 #include "AstroInterstellarSubsystem.h"
+#include "AstroMissionSubsystem.h"
 #include "AstroScaleDomainSubsystem.h"
 #include "AstroSimulationSubsystem.h"
 #include "AstroStarCatalog.h"
@@ -9,17 +10,27 @@
 #include "AstroUIFormat.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
+#include "Components/BorderSlot.h"
+#include "Components/Button.h"
+#include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/TextBlock.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "Math/AstroConstants.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Physics/Relativity.h"
+#include "Styling/CoreStyle.h"
 
 static TAutoConsoleVariable<int32> CVarAstroUIConstellations(TEXT("astro.UI.Constellations"), 0, TEXT("Show constellation figures and names."));
 static TAutoConsoleVariable<int32> CVarAstroUIStarNames(TEXT("astro.UI.StarNames"), 1, TEXT("Show names of the brightest stars."));
+
+static TAutoConsoleVariable<int32> CVarAstroUIWelcome(TEXT("astro.UI.Welcome"), 1, TEXT("Show the opening screen."));
 
 namespace
 {
@@ -65,7 +76,7 @@ bool UAstroHUDWidget::ProjectStar(int32 Index, FVector2D& OutScreen, double* Out
         *OutMagnitude = Catalog.GetStars()[Index].AbsoluteMagnitude + 5.0 * FMath::LogX(10.0, D / 10.0);
     }
     const FAstroVector3d Seen = Relativity::Aberrate(Rel / D, Sim->GetObserverBeta());
-    return PC->ProjectWorldLocationToScreen(PC->PlayerCameraManager->GetCameraLocation() + Sim->SimToEngineDirection(Seen) * 1.0e7, OutScreen, false);
+    return !IsBlocked(Seen, TNumericLimits<double>::Max()) && Project(PC->PlayerCameraManager->GetCameraLocation() + Sim->SimToEngineDirection(Seen) * 1.0e7, OutScreen);
 }
 
 void UAstroHUDWidget::UpdateStars()
@@ -74,6 +85,13 @@ void UAstroHUDWidget::UpdateStars()
     const UAstroScaleDomainSubsystem* Domains = UAstroScaleDomainSubsystem::Get(this);
     APlayerController* PC = GetOwningPlayer();
     const FAstroStarCatalog& Catalog = FAstroStarCatalog::Get();
+    // Anything already under way (a key, a click in the body list, a script) counts as a choice.
+    const UAstroMissionSubsystem* Mission = UAstroMissionSubsystem::Get(this);
+    if (Welcome && (CVarAstroUIWelcome.GetValueOnGameThread() == 0 || !SelectedBody.IsNone() || (Mission && Mission->GetStatus().bActive)))
+    {
+        CloseWelcome();
+    }
+    SiteLabelLayer->SetVisibility(Welcome ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
     int32 Used = 0;
     const float Scale = UWidgetLayoutLibrary::GetViewportScale(this);
     const FVector2D View = UWidgetLayoutLibrary::GetViewportSize(this);
@@ -273,4 +291,88 @@ FString UAstroHUDWidget::InterstellarText() const
         Text += FString::Printf(TEXT("\nThe crew is %s younger than if they had stayed home."), *YearsDays(Younger));
     }
     return Text;
+}
+
+void UAstroHUDWidget::BuildWelcome()
+{
+    if (FParse::Param(FCommandLine::Get(), TEXT("AstroTour")))
+    {
+        return; // kiosk: straight into the tour
+    }
+    Welcome = WidgetTree->ConstructWidget<UBorder>();
+    Welcome->SetBrushColor(FLinearColor(0.008f, 0.012f, 0.028f, 0.90f));
+    Welcome->SetPadding(FMargin(44, 32));
+    UVerticalBox* Box = WidgetTree->ConstructWidget<UVerticalBox>();
+    Welcome->AddChild(Box);
+    UTextBlock* Title = MakeText(44, FLinearColor(1.0f, 0.86f, 0.55f, 1.0f));
+    Title->SetText(FText::FromString(TEXT("AstroVerse")));
+    Box->AddChildToVerticalBox(Title)->SetHorizontalAlignment(HAlign_Center);
+    UTextBlock* Tag = MakeText(15, FLinearColor(0.7f, 0.77f, 0.9f, 1.0f));
+    Tag->SetText(FText::FromString(TEXT("The real sky, at true scale. How will you begin?")));
+    UVerticalBoxSlot* TagSlot = Box->AddChildToVerticalBox(Tag);
+    TagSlot->SetHorizontalAlignment(HAlign_Center);
+    TagSlot->SetPadding(FMargin(0, 2, 0, 22));
+
+    auto Choice = [&](const TCHAR* Name, const TCHAR* What, const FLinearColor& Colour)
+    {
+        UTextBlock* Label = nullptr;
+        UButton* Button = MakeButton(Name, Label);
+        Label->SetFont(FCoreStyle::GetDefaultFontStyle("Bold", 19));
+        Label->SetJustification(ETextJustify::Center);
+        Button->SetBackgroundColor(Colour);
+        Box->AddChildToVerticalBox(Button);
+        UTextBlock* Note = MakeText(13, FLinearColor(0.62f, 0.68f, 0.78f, 1.0f));
+        Note->SetText(FText::FromString(What));
+        UVerticalBoxSlot* NoteSlot = Box->AddChildToVerticalBox(Note);
+        NoteSlot->SetHorizontalAlignment(HAlign_Center);
+        NoteSlot->SetPadding(FMargin(0, 3, 0, 14));
+        return Button;
+    };
+    Choice(TEXT("LAUNCH INTO SPACE"), TEXT("Ride a real rocket to orbit, board Odyssey, and choose a planet or another star"), FLinearColor(0.42f, 0.15f, 0.05f, 1.0f))
+        ->OnClicked.AddDynamic(this, &UAstroHUDWidget::OnWelcomeJourney);
+    Choice(TEXT("STARGAZE"), TEXT("Tonight's sky from a mountain top: constellations, and a telescope (hold Z)"), FLinearColor(0.07f, 0.12f, 0.32f, 1.0f))
+        ->OnClicked.AddDynamic(this, &UAstroHUDWidget::OnWelcomeStargaze);
+    Choice(TEXT("GUIDED TOUR"), TEXT("Sit back: the Sun, every planet, and out to the whole Milky Way"), FLinearColor(0.07f, 0.22f, 0.2f, 1.0f))
+        ->OnClicked.AddDynamic(this, &UAstroHUDWidget::OnWelcomeTour);
+    Choice(TEXT("EXPLORE FREELY"), TEXT("Click any planet, moon or star.   F1 shows the controls, Home brings you back to Earth"), FLinearColor(0.1f, 0.12f, 0.18f, 1.0f))
+        ->OnClicked.AddDynamic(this, &UAstroHUDWidget::OnWelcomeExplore);
+
+    UCanvasPanelSlot* Slot0 = Root->AddChildToCanvas(Welcome);
+    Slot0->SetAnchors(FAnchors(0.5f, 0.5f));
+    Slot0->SetAlignment(FVector2D(0.5f, 0.5f));
+    Slot0->SetAutoSize(true);
+    Slot0->SetZOrder(50);
+}
+
+void UAstroHUDWidget::CloseWelcome()
+{
+    if (Welcome)
+    {
+        Welcome->RemoveFromParent();
+        Welcome = nullptr;
+    }
+}
+
+void UAstroHUDWidget::OnWelcomeJourney()
+{
+    CloseWelcome();
+    ToggleMissionPanel(); // pick the rocket, then LAUNCH
+}
+
+void UAstroHUDWidget::OnWelcomeStargaze()
+{
+    CloseWelcome();
+    OnCommand.Broadcast(TEXT("Stargaze"));
+}
+
+void UAstroHUDWidget::OnWelcomeTour()
+{
+    CloseWelcome();
+    OnCommand.Broadcast(TEXT("Tour"));
+}
+
+void UAstroHUDWidget::OnWelcomeExplore()
+{
+    CloseWelcome();
+    ShowToast(TEXT("Double-click a planet to fly to it. Click a star to learn about it."), 8.0f);
 }

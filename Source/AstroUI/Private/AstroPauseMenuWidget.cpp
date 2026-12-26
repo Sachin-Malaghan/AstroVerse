@@ -1,5 +1,6 @@
 // See CLAUDE.md Phase 11.
 #include "AstroPauseMenuWidget.h"
+#include "AstroAudioSubsystem.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
 #include "Components/Button.h"
@@ -106,6 +107,12 @@ void UAstroPauseMenuWidget::Build()
     UTextBlock* SunText = nullptr;
     AddButton(Box, TEXT(""), &SunText)->OnClicked.AddDynamic(this, &UAstroPauseMenuWidget::OnSunClicked);
     SunLabel = SunText;
+    UTextBlock* EffectsText = nullptr;
+    UTextBlock* MusicText = nullptr;
+    AddButton(Box, TEXT(""), &EffectsText)->OnClicked.AddDynamic(this, &UAstroPauseMenuWidget::OnEffectsClicked);
+    AddButton(Box, TEXT(""), &MusicText)->OnClicked.AddDynamic(this, &UAstroPauseMenuWidget::OnMusicClicked);
+    EffectsLabel = EffectsText;
+    MusicLabel = MusicText;
     AddButton(Box, TEXT("Exposure  +"))->OnClicked.AddDynamic(this, &UAstroPauseMenuWidget::OnBrighterClicked);
     ExposureLabel = NewText(WidgetTree, 14, FLinearColor(0.62f, 0.68f, 0.78f, 1.0f));
     Box->AddChildToVerticalBox(ExposureLabel)->SetHorizontalAlignment(HAlign_Center);
@@ -143,6 +150,8 @@ void UAstroPauseMenuWidget::Refresh()
         static const TCHAR* Names[] = { TEXT("Sun:  Physical (real brightness)"), TEXT("Sun:  Natural (white, as from space)"), TEXT("Sun:  Stylized (Solar System Scope)") };
         SunLabel->SetText(FText::FromString(Names[FMath::Clamp(SunLook->GetInt(), 0, 2)]));
     }
+    EffectsLabel->SetText(FText::FromString(FString::Printf(TEXT("Sound effects:  %d%%"), FMath::RoundToInt32(UAstroAudioSettings::Get()->Effects * 100.0f))));
+    MusicLabel->SetText(FText::FromString(FString::Printf(TEXT("Music:  %d%%"), FMath::RoundToInt32(UAstroAudioSettings::Get()->Music * 100.0f))));
     float Exposure = 0.0f;
     if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("astro.Render.ExposureCompensation")))
     {
@@ -171,6 +180,28 @@ void UAstroPauseMenuWidget::OnClockClicked()
     UAstroTravelSettings* Settings = UAstroTravelSettings::Get();
     Settings->Clock = Settings->Clock == EAstroClockDuringTravel::Pause ? EAstroClockDuringTravel::KeepRunning : EAstroClockDuringTravel::Pause;
     Settings->Save();
+    Refresh();
+}
+
+namespace
+{
+    // 0, 20, ... 100%, round again.
+    void StepVolume(float& Value)
+    {
+        Value = Value > 0.99f ? 0.0f : FMath::Min(1.0f, (FMath::FloorToFloat(Value * 5.0f + 0.01f) + 1.0f) / 5.0f);
+        UAstroAudioSettings::Get()->Save();
+    }
+}
+
+void UAstroPauseMenuWidget::OnEffectsClicked()
+{
+    StepVolume(UAstroAudioSettings::Get()->Effects);
+    Refresh();
+}
+
+void UAstroPauseMenuWidget::OnMusicClicked()
+{
+    StepVolume(UAstroAudioSettings::Get()->Music);
     Refresh();
 }
 

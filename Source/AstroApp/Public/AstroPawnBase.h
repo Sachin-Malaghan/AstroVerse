@@ -70,6 +70,8 @@ public:
     // Orbit around a body from a direction given as phase (Sun-body-camera) and elevation angles.
     void FocusOnFromSunSide(FName BodyID, double DistanceRadii, double PhaseDeg, double ElevationDeg, bool bInstant);
     void StopOrbiting() { bOrbiting = false; }
+    // On foot: look toward a compass bearing and height above the horizon (deg).
+    void SetWalkView(double BearingDeg, double PitchDeg) { WalkYaw = BearingDeg; WalkPitch = PitchDeg; }
     bool IsOrbiting() const { return bOrbiting; }
     FName GetOrbitBody() const;
     // Slow automatic orbit (deg/s about the body's pole), for the guided tour. 0 = off.
@@ -176,6 +178,7 @@ private:
     float TelescopeFOV = 70.0f;
     float BaseFOV = 70.0f;
     void ApplyTelescope(float DeltaSeconds);
+    void PutTelescopeAway();
 
 public:
     // Telescope zoom factor (1 = normal view), for the HUD.

@@ -621,6 +621,34 @@ def build_mission_materials():
     MEL.connect_material_property(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     finish(m)
 
+    # Launch smoke: camera-facing puffs, look per instance (opacity, seed, heat, whiteness).
+    m = fresh_material("M_LaunchSmoke")
+    m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    m.set_editor_property("two_sided", True)
+    m.set_editor_property("used_with_instanced_static_meshes", True)
+    g = Graph(m)
+    data = [g.node(unreal.MaterialExpressionPerInstanceCustomData, data_index=i) for i in range(4)]
+    ab = g.binary(unreal.MaterialExpressionAppendVector, data[0], data[1])
+    cd = g.binary(unreal.MaterialExpressionAppendVector, data[2], data[3])
+    inputs = {
+        "Corner": g.node(unreal.MaterialExpressionTextureCoordinate, coordinate_index=0),
+        "Puff": g.binary(unreal.MaterialExpressionAppendVector, ab, cd),
+        "SunView": g.vector("SunView", (0, 1, 0, 0)),
+        "SunLux": g.scalar("SunLux", 100000.0),
+        "SkyNits": g.scalar("SkyNits", 5000.0),
+        "White": g.scalar("White", 50000.0),
+    }
+    c = g.custom("Smoke.hlsl", list(inputs.keys()), unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+    g.wire(c, inputs)
+    MEL.connect_material_property(g.mask(c, True, True, True, False), "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    soft = g.node(unreal.MaterialExpressionDepthFade, x=-150, fade_distance_default=900.0)
+    alpha = g.mask(c, False, False, False, True)
+    if not MEL.connect_material_expressions(alpha, "", soft, "Opacity"):
+        raise RuntimeError("DepthFade opacity input not found: %s" % MEL.get_material_expression_input_names(soft))
+    MEL.connect_material_property(soft, "", unreal.MaterialProperty.MP_OPACITY)
+    finish(m)
+
     # Station window panes: unlit, lit from inside (the actor sets Glow from the exposure).
     m = fresh_material("M_StationLight")
     m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
@@ -778,7 +806,28 @@ def build_level():
     log("Built " + level_path)
 
 
-# ASTRO_SETUP=tables,textures,materials,level,vehicles runs only those parts (default: all).
+def import_audio():
+    """Synthesised sounds (Tools/Audio/build_audio.py) -> /Game/Audio."""
+    source = os.path.join(PROJECT_DIR, "SourceArt", "Audio")
+    tasks = []
+    for file_name in sorted(os.listdir(source)) if os.path.isdir(source) else []:
+        task = unreal.AssetImportTask()
+        task.set_editor_property("filename", os.path.join(source, file_name))
+        task.set_editor_property("destination_path", "/Game/Audio")
+        task.set_editor_property("replace_existing", True)
+        task.set_editor_property("automated", True)
+        tasks.append(task)
+    ASSET_TOOLS.import_asset_tasks(tasks)
+    for path in EAL.list_assets("/Game/Audio"):
+        sound = EAL.load_asset(path)
+        if isinstance(sound, unreal.SoundWave):
+            sound.set_editor_property("looping", sound.get_name().endswith("_Loop"))
+            sound.set_editor_property("virtualization_mode", unreal.VirtualizationMode.PLAY_WHEN_SILENT)
+            EAL.save_loaded_asset(sound)
+    log("Imported audio")
+
+
+# ASTRO_SETUP=tables,textures,materials,audio,level,vehicles runs only those parts (default: all).
 _ONLY = {p.strip() for p in os.environ.get("ASTRO_SETUP", "").split(",") if p.strip()}
 
 
@@ -804,6 +853,8 @@ if wanted("materials"):
     build_galaxy_materials()
     build_mission_materials()
     build_instances(surface, sun, rings, star_field)
+if wanted("audio"):
+    import_audio()
 if wanted("level"):
     build_level()
 if wanted("vehicles"):

@@ -1,5 +1,8 @@
 // See CLAUDE.md Phase 11.
 #include "AstroHUDWidget.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/LocalPlayer.h"
+#include "SceneView.h"
 #include "AstroActivationSubsystem.h"
 #include "AstroSimulationSubsystem.h"
 #include "AstroTravelSubsystem.h"
@@ -7,6 +10,7 @@
 #include "AstroSiteSubsystem.h"
 #include "AstroMissionSubsystem.h"
 #include "AstroInterstellarSubsystem.h"
+#include "Sound/SoundWave.h"
 #include "AstroStarSkyActor.h"
 #include "AstroVehicleData.h"
 #include "Physics/KeplerOrbit.h"
@@ -77,6 +81,12 @@ UButton* UAstroHUDWidget::MakeButton(const FString& Label, UTextBlock*& OutLabel
     OutLabel = MakeText(14);
     OutLabel->SetText(FText::FromString(Label));
     Button->AddChild(OutLabel);
+    if (USoundWave* Click = LoadObject<USoundWave>(nullptr, TEXT("/Game/Audio/Click.Click")))
+    {
+        FButtonStyle Style = Button->GetStyle();
+        Style.PressedSlateSound.SetResourceObject(Click);
+        Button->SetStyle(Style);
+    }
     return Button;
 }
 
@@ -325,11 +335,13 @@ void UAstroHUDWidget::Build()
     UTextBlock* HelpHint = MakeText(12, Dim);
     HelpHint->SetText(FText::FromString(TEXT("F1  controls")));
     Place(Root, HelpHint, FAnchors(0.0f, 1.0f), FVector2D(0.0f, 1.0f), FVector2D(20, -16));
+    BuildWelcome();
 }
 
 void UAstroHUDWidget::SetCompact(bool bInCompact)
 {
     bCompact = bInCompact;
+    if (bCompact) { CloseWelcome(); }
     if (MarkerLayer)
     {
         MarkerLayer->SetVisibility(bCompact ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
@@ -392,6 +404,53 @@ void UAstroHUDWidget::ShowToast(const FString& Message, float Seconds)
     ToastRemaining = Seconds;
 }
 
+void UAstroHUDWidget::CacheProjection()
+{
+    ViewRect = FIntRect();
+    const APlayerController* PC = GetOwningPlayer();
+    ULocalPlayer* Player = PC ? PC->GetLocalPlayer() : nullptr;
+    FSceneViewProjectionData Data;
+    if (Player && Player->ViewportClient && Player->GetProjectionData(Player->ViewportClient->Viewport, Data))
+    {
+        ViewProjection = Data.ComputeViewProjectionMatrix();
+        ViewRect = Data.GetConstrainedViewRect();
+    }
+    Blockers.Reset();
+    const UAstroSimulationSubsystem* Sim = UAstroSimulationSubsystem::Get(this);
+    if (!Sim || !Sim->IsReady() || !PC || !PC->PlayerCameraManager || AAstroStarSkyActor::IsLocalStarInSky(this))
+    {
+        return;
+    }
+    const FAstroVector3d Eye = Sim->EngineToSimPosition(PC->PlayerCameraManager->GetCameraLocation());
+    for (int32 i = 0; i < Sim->GetRegistry().Num(); ++i)
+    {
+        const FAstroVector3d To = Sim->GetSimulation().GetBodyState(i).Position - Eye;
+        const double Distance = FMath::Max(To.Length(), 1.0);
+        const double Sine = Sim->GetRegistry().Get(i).GetMeanRadiusMeters() / Distance;
+        if (Sine > 0.01) // over half a degree in radius
+        {
+            Blockers.Add({ To / Distance, Distance, FMath::Sqrt(FMath::Max(0.0, 1.0 - Sine * Sine)) });
+        }
+    }
+}
+
+bool UAstroHUDWidget::IsBlocked(const FAstroVector3d& Direction, double Distance) const
+{
+    for (const FBlocker& B : Blockers)
+    {
+        if (Distance > B.Distance * 1.02 && Direction.Dot(B.Direction) > B.CosRadius)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool UAstroHUDWidget::Project(const FVector& World, FVector2D& OutScreen) const
+{
+    return ViewRect.Area() > 0 && FSceneView::ProjectWorldToScreen(World, ViewRect, ViewProjection, OutScreen);
+}
+
 void UAstroHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
     Super::NativeTick(MyGeometry, InDeltaTime);
@@ -405,6 +464,7 @@ void UAstroHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
         MissionStar = NAME_None;
         StarCardFor = NAME_None;
     }
+    CacheProjection();
     UpdateTimeBar();
     if (!bCompact)
     {
@@ -560,6 +620,10 @@ void UAstroHUDWidget::UpdateOrbits(float DeltaTime)
     {
         return;
     }
+    if (const UAstroMissionSubsystem* Mission = UAstroMissionSubsystem::Get(this); Mission && Mission->GetStatus().bActive && Mission->GetStatus().Phase <= EAstroMissionPhase::Docked)
+    {
+        return; // launch to docking is filmed, not plotted
+    }
     const FBodyRegistry& Registry = Sim->GetRegistry();
     const FSolarSystemSimulation& State = Sim->GetSimulation();
     // Orbit shapes change slowly: rebuild from osculating elements a few times a second.
@@ -616,7 +680,9 @@ void UAstroHUDWidget::UpdateOrbits(float DeltaTime)
         for (const FAstroVector3d& Point : Path.Points)
         {
             FVector2D Screen;
-            if (PC->ProjectWorldLocationToScreen(Sim->SimToScaledEnginePosition(Centre + Point), Screen, false))
+            const FAstroVector3d To = Centre + Point - Eye;
+            const double Range = FMath::Max(To.Length(), 1.0);
+            if (!IsBlocked(To / Range, Range) && Project(Sim->SimToScaledEnginePosition(Centre + Point), Screen))
             {
                 Line.Points.Add(Screen / Scale);
             }
@@ -641,7 +707,7 @@ int32 UAstroHUDWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Allo
     FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
 {
     // Orbit lines under the rest of the HUD.
-    for (const FScreenLine& Line : ScreenLines)
+    for (const FScreenLine& Line : Welcome ? TArray<FScreenLine>() : ScreenLines)
     {
         FSlateDrawElement::MakeLines(OutDrawElements, LayerId, AllottedGeometry.ToPaintGeometry(), Line.Points,
             ESlateDrawEffect::None, Line.Color, true, Line.Thickness);
@@ -755,7 +821,7 @@ void UAstroHUDWidget::UpdateSunPointer()
     FVector2D ViewportSize = UWidgetLayoutLibrary::GetViewportSize(this);
     const float Scale = UWidgetLayoutLibrary::GetViewportScale(this);
     FVector2D Screen;
-    const bool bProjected = Local.X > 0.0 && PC->ProjectWorldLocationToScreen(CameraLoc + Dir * 1.0e7, Screen, false);
+    const bool bProjected = Local.X > 0.0 && Project(CameraLoc + Dir * 1.0e7, Screen);
     if (bProjected && Screen.X > 0 && Screen.Y > 0 && Screen.X < ViewportSize.X && Screen.Y < ViewportSize.Y)
     {
         SunPointer->SetVisibility(ESlateVisibility::Collapsed); // in view: the body marker labels it
@@ -826,7 +892,7 @@ void UAstroHUDWidget::UpdateSkyGuide()
             const double B = FMath::DegreesToRadians(bNamed ? Named[i].B : 0.0);
             const FAstroVector3d Dir = GX * (FMath::Cos(B) * FMath::Cos(L)) + GY * (FMath::Cos(B) * FMath::Sin(L)) + GZ * FMath::Sin(B);
             FVector2D Screen;
-            bVisible = PC->ProjectWorldLocationToScreen(Camera + Sim->SimToEngineDirection(Dir) * 1.0e7, Screen, false);
+            bVisible = Project(Camera + Sim->SimToEngineDirection(Dir) * 1.0e7, Screen);
             if (bVisible)
             {
                 Label->SetText(FText::FromString(bNamed ? FString(Named[i].Text) : FString(TEXT("-  -"))));
@@ -858,7 +924,7 @@ void UAstroHUDWidget::UpdateSite()
     {
         UTextBlock* Label = SiteLabels[i];
         FVector2D Screen;
-        const bool bVisible = i < Count && PC && PC->ProjectWorldLocationToScreen(Site->LabelWorldPosition((*Labels)[i]), Screen, false);
+        const bool bVisible = i < Count && PC && Project(Site->LabelWorldPosition((*Labels)[i]), Screen);
         Label->SetVisibility(bVisible ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
         if (bVisible)
         {
@@ -961,6 +1027,7 @@ void UAstroHUDWidget::UpdateMarkers()
     const float FOV = PC->PlayerCameraManager->GetFOVAngle();
     FVector2D ViewportSize = UWidgetLayoutLibrary::GetViewportSize(this);
     TArray<FVector2D> Placed;
+    const bool bDaySky = AAstroStarSkyActor::GetLimitMagnitude(this) < -2.0;
     for (int32 i = 0; i < Registry.Num(); ++i)
     {
         UTextBlock* Marker = Markers[i];
@@ -968,12 +1035,13 @@ void UAstroHUDWidget::UpdateMarkers()
         const FAstroVector3d To = Sim->GetSimulation().GetBodyState(i).Position - Eye;
         const double Distance = To.Length();
         FVector2D Screen;
-        const bool bOnScreen = PC->ProjectWorldLocationToScreen(Sim->SimToScaledEnginePosition(Sim->GetSimulation().GetBodyState(i).Position), Screen, false)
+        const bool bOnScreen = Project(Sim->SimToScaledEnginePosition(Sim->GetSimulation().GetBodyState(i).Position), Screen)
             && Screen.X >= 0 && Screen.Y >= 0 && Screen.X <= ViewportSize.X && Screen.Y <= ViewportSize.Y;
         // Hide labels for bodies that already fill a good part of the view, and for moons
         // crowded against their planet (unless selected).
         const double AngularDeg = FMath::RadiansToDegrees(FMath::Asin(FMath::Min(1.0, Body.EquatorialRadiusMeters / Distance)));
-        bool bShow = bOnScreen && AngularDeg < FOV * 0.15 && (CVarAstroUILabels.GetValueOnGameThread() != 0 || Body.BodyID == SelectedBody);
+        const bool bWashedOut = bDaySky && i != Registry.GetStarIndex() && Body.BodyID != TEXT("Moon") && Body.BodyID != SelectedBody;
+        bool bShow = bOnScreen && !bWashedOut && AngularDeg < FOV * 0.15 && (CVarAstroUILabels.GetValueOnGameThread() != 0 || Body.BodyID == SelectedBody);
         // Behind a nearer body's disk (e.g. Uranus seen "through" Earth).
         for (int32 j = 0; bShow && j < Registry.Num(); ++j)
         {
@@ -1023,6 +1091,12 @@ void UAstroHUDWidget::UpdateFacts()
     if (Domains && Domains->GetDomain() == EAstroScaleDomain::Galaxy)
     {
         FactsPanel->SetVisibility(ESlateVisibility::Collapsed); // solar-system facts don't apply out here
+        return;
+    }
+    const UAstroMissionSubsystem* Launch = UAstroMissionSubsystem::Get(this);
+    if (Launch && Launch->GetStatus().bActive && Launch->GetStatus().Phase < EAstroMissionPhase::Docked)
+    {
+        FactsPanel->SetVisibility(ESlateVisibility::Collapsed); // the launch has the screen
         return;
     }
     if (Index == INDEX_NONE)
